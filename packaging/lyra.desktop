@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lyra
+GenericName=Music Player
+Comment=Native Linux Apple Music desktop client with lossless ALAC playback
+Exec=lyra %U
+Icon=lyra
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;audio;player;streaming;lossless;alac;apple;
+StartupWMClass=lyra
+StartupNotify=true

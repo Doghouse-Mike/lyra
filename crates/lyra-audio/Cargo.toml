@@ -1,0 +1,20 @@
+[package]
+name = "lyra-audio"
+description = "Lyra's native ALAC and PipeWire playback engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+lyra-stream.workspace = true
+lyra-fairplay.workspace = true
+lyra-apple.workspace = true
+lyra-core.workspace = true
+env_logger.workspace = true
+log.workspace = true
+symphonia = { version = "0.6.1", default-features = false, features = ["isomp4", "alac", "aac", "pcm", "wav"] }
+thiserror.workspace = true
+rtrb = "0.3"
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }

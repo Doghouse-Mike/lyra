@@ -1,0 +1,227 @@
+use lyra_audio::{Decoder, Output, Player};
+use lyra_stream::stream::Want;
+use std::path::PathBuf;
+use std::time::Instant;
+
+const HELP: &str = "\
+lyra-audio --list-outputs
+lyra-audio [--check [--dump PCM] | --exclusive | --strict-rate] [--target NODE] FILE...
+lyra-audio [--check | --exclusive | --strict-rate] [--target NODE] [--standard | --aac] [--start SECS] --apple SONG_ID
+
+--list-outputs list PipeWire outputs (NODE names for --target)
+--check        decode without opening a sound device
+--dump PCM     with --check, also write the PCM as raw S32LE stereo
+--strict-rate  disable PipeWire resampling and fail if the graph clock differs
+--apple        stream an Apple Music song (needs Lyra's saved sign-in; quit Lyra first)
+--standard     cap Apple Music at 48 kHz instead of 192 kHz
+--aac          stream Apple Music's 256 kbps AAC instead of ALAC";
+
+fn main() {
+    let code = match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("lyra-audio: {e}");
+            1
+        }
+    };
+    lyra_fairplay::exit(code)
+}
+
+/// One line per sink: `*` marks the system default, `-` one with nothing plugged in.
+fn list_outputs() -> Result<(), Box<dyn std::error::Error>> {
+    for d in lyra_audio::output_devices()? {
+        let mark = match (d.is_default, d.available) {
+            (_, false) => '-',
+            (true, true) => '*',
+            (false, true) => ' ',
+        };
+        println!(
+            "{mark} {:<24} {:<11} {}",
+            d.description,
+            format!("{:?}", d.kind),
+            d.node_name
+        );
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let mut output = Output::default();
+    let mut check = false;
+    let mut apple = None;
+    let mut hi_res = true;
+    let mut aac = false;
+    let mut start = 0.0;
+    let mut dump = None;
+    let mut args = std::env::args_os().skip(1);
+    let mut paths = Vec::new();
+    let value = |args: &mut std::iter::Skip<std::env::ArgsOs>, what: &str| {
+        args.next()
+            .and_then(|v| v.into_string().ok())
+            .ok_or_else(|| format!("missing or invalid {what}"))
+    };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--check") => check = true,
+            Some("--exclusive") => output.exclusive = true,
+            Some("--strict-rate") => output.strict_rate = true,
+            Some("--standard") => hi_res = false,
+            Some("--aac") => aac = true,
+            Some("--target") => output.target = Some(value(&mut args, "PipeWire target")?),
+            Some("--apple") => apple = Some(value(&mut args, "song id")?),
+            Some("--dump") => dump = Some(PathBuf::from(value(&mut args, "dump path")?)),
+            Some("--start") => start = value(&mut args, "start time")?.parse()?,
+            Some("--list-outputs") => return list_outputs(),
+            Some("--help" | "-h") => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            _ if arg.to_string_lossy().starts_with('-') => {
+                return Err("unknown option, see --help".into());
+            }
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    if (paths.is_empty() == apple.is_none())
+        || (check && (output.exclusive || output.strict_rate || output.target.is_some()))
+        || (dump.is_some() && !check)
+        || (aac && (apple.is_none() || !hi_res))
+    {
+        return Err("expected audio files or --apple, and compatible options, see --help".into());
+    }
+    if let Some(id) = apple {
+        let want = if aac {
+            Want::Aac
+        } else {
+            Want::Alac { hi_res }
+        };
+        if let Some(decoder) = open_apple(&id, want, start)? {
+            play(decoder, check, dump, &output)?;
+        }
+        return Ok(());
+    }
+    for path in paths {
+        play(Decoder::open(path)?, check, dump.clone(), &output)?;
+    }
+    Ok(())
+}
+
+fn play(
+    mut decoder: Decoder,
+    check: bool,
+    dump: Option<PathBuf>,
+    output: &Output,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let format = decoder.format();
+    if check {
+        let started = Instant::now();
+        let mut frames = 0usize;
+        // FNV-1a over the PCM, to compare two decodes bit for bit.
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut dump = match dump {
+            Some(path) => Some(std::io::BufWriter::new(std::fs::File::create(path)?)),
+            None => None,
+        };
+        let mut bytes = Vec::new();
+        while let Some(block) = decoder.next_block()? {
+            if frames == 0 {
+                eprintln!("first PCM after {} ms", started.elapsed().as_millis());
+            }
+            frames += block.len() / 2;
+            bytes.clear();
+            bytes.extend(block.iter().flat_map(|s| s.to_le_bytes()));
+            for &byte in &bytes {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+            }
+            if let Some(out) = &mut dump {
+                std::io::Write::write_all(out, &bytes)?;
+            }
+        }
+        if let Some(mut out) = dump {
+            std::io::Write::flush(&mut out)?;
+        }
+        if frames == 0 {
+            return Err("empty audio track".into());
+        }
+        eprintln!("decoded in {:.2} s", started.elapsed().as_secs_f64());
+        println!(
+            "{} {} Hz, {frames} frames decoded, PCM FNV-1a {hash:016x}",
+            format.codec, format.rate
+        );
+        return Ok(());
+    }
+    let player = Player::open_decoder(decoder, output.clone())?;
+    println!(
+        "{} {} Hz → PipeWire S32LE stereo",
+        format.codec, format.rate
+    );
+    println!("{} frames submitted", player.wait()?);
+    Ok(())
+}
+
+/// FairPlay starts first: its native init sets environment variables, which
+/// must not race PipeWire's threads.
+fn open_apple(
+    id: &str,
+    want: Want,
+    start: f64,
+) -> Result<Option<Decoder>, Box<dyn std::error::Error>> {
+    let paths =
+        lyra_fairplay::Paths::discover().ok_or("Lyra's FairPlay files are not installed")?;
+    let t = Instant::now();
+    let fairplay = lyra_fairplay::FairPlay::start(&paths)?;
+    eprintln!("FairPlay ready in {} ms", t.elapsed().as_millis());
+    let media_user_token = fairplay
+        .media_user_token()
+        .ok_or("not signed in: sign in to Lyra first")?;
+    let developer_token = lyra_apple::AppleMusic::fetch_developer_token()?;
+    let storefront = lyra_apple::AppleMusic::new(lyra_core::Credentials {
+        developer_token: developer_token.clone(),
+        media_user_token: media_user_token.clone(),
+        storefront: String::new(),
+    })
+    .account_storefront()?;
+    let agent = lyra_stream::agent();
+    let t = Instant::now();
+    let track = lyra_stream::stream::Track::resolve_with_device_hls(
+        &agent,
+        &developer_token,
+        &media_user_token,
+        &storefront,
+        id,
+        want,
+        |song_id| fairplay.hls_url(song_id),
+    )?;
+    eprintln!("track resolved in {} ms", t.elapsed().as_millis());
+    let f = track.format();
+    let label = match (f.sample_rate, f.bits, f.bitrate_kbps) {
+        (Some(rate), Some(bits), _) => format!("{rate} Hz / {bits} bit"),
+        (_, _, Some(kbps)) => format!("{kbps} kbps"),
+        _ => "unlabelled".into(),
+    };
+    println!(
+        "{} — {}: {} {label} (master label), {:.1} s",
+        track.song.name,
+        track.song.artist,
+        f.codec.as_str().to_ascii_uppercase(),
+        track.duration_ms() as f64 / 1000.0
+    );
+    if track.is_at_end(start) {
+        println!("0 frames (start position is at or past the end)");
+        return Ok(None);
+    }
+    let t = Instant::now();
+    let stream =
+        lyra_stream::stream::AudioStream::open(&agent, &track, fairplay.decryptor(), start)?;
+    eprintln!("stream opened in {} ms", t.elapsed().as_millis());
+    let init = stream.init();
+    println!(
+        "stream: {} Hz / {} bit, {} channels, {} priming frames dropped",
+        init.sample_rate,
+        init.bits,
+        init.channels,
+        stream.discard_frames()
+    );
+    Ok(Some(Decoder::apple(stream)?))
+}

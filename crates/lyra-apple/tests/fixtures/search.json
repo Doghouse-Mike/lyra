@@ -1,0 +1,74 @@
+{
+  "results": {
+    "topResults": {
+      "data": [
+        {
+          "id": "5468295",
+          "type": "artists",
+          "attributes": {
+            "name": "Daft Punk",
+            "genreNames": ["Dance"]
+          }
+        },
+        {
+          "id": "697195462",
+          "type": "songs",
+          "attributes": {
+            "name": "One More Time",
+            "artistName": "Daft Punk",
+            "albumName": "Discovery",
+            "durationInMillis": 320357
+          }
+        }
+      ]
+    },
+    "songs": {
+      "data": [
+        {
+          "id": "697195462",
+          "type": "songs",
+          "attributes": {
+            "name": "One More Time",
+            "artistName": "Daft Punk"
+          }
+        }
+      ]
+    },
+    "albums": {
+      "data": [
+        {
+          "id": "697194953",
+          "type": "albums",
+          "attributes": {
+            "name": "Discovery",
+            "artistName": "Daft Punk"
+          }
+        }
+      ]
+    },
+    "artists": {
+      "data": [
+        {
+          "id": "5468295",
+          "type": "artists",
+          "attributes": {
+            "name": "Daft Punk",
+            "genreNames": ["Dance"]
+          }
+        }
+      ]
+    },
+    "playlists": {
+      "data": [
+        {
+          "id": "pl.abc",
+          "type": "playlists",
+          "attributes": {
+            "name": "Essentials",
+            "curatorName": "Apple Music"
+          }
+        }
+      ]
+    }
+  }
+}

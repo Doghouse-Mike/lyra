@@ -1,0 +1,13 @@
+{
+  "data": [
+    {
+      "id": "in",
+      "type": "storefronts",
+      "attributes": {
+        "defaultLanguageTag": "en-GB",
+        "name": "India",
+        "supportedLanguageTags": ["en-GB", "hi-IN"]
+      }
+    }
+  ]
+}

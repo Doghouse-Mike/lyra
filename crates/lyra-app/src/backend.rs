@@ -1,0 +1,138 @@
+//! The two services the UI talks to, behind `lyra_core`'s traits.
+//!
+//! `--mock` (and every build without the `real` feature) runs on `lyra_core::mock`. With
+//! `real`, [`Backend::real`] is the one place that names `lyra_apple` and `lyra_player`; it
+//! uses exactly the signatures in `crates/README.md`.
+
+use std::sync::Arc;
+
+use lyra_core::{Catalog, Credentials, Playback};
+
+#[derive(Clone)]
+pub struct Backend {
+    pub catalog: Arc<dyn Catalog>,
+    pub playback: Arc<dyn Playback>,
+    pub mock: bool,
+    #[cfg(feature = "real")]
+    apple: Option<lyra_apple::AppleMusic>,
+    #[cfg(feature = "real")]
+    pub native: Option<Arc<lyra_player::NativePlayback>>,
+}
+
+impl Backend {
+    pub fn mock() -> Self {
+        Self {
+            catalog: Arc::new(lyra_core::mock::MockCatalog::default()),
+            playback: Arc::new(lyra_core::mock::MockPlayback::default()),
+            mock: true,
+            #[cfg(feature = "real")]
+            apple: None,
+            #[cfg(feature = "real")]
+            native: None,
+        }
+    }
+
+    /// The mock catalog with a test's own playback (no keyring, no real player).
+    #[cfg(test)]
+    pub fn with_playback(playback: Arc<dyn Playback>) -> Self {
+        Self {
+            playback,
+            ..Self::mock()
+        }
+    }
+
+    /// Apple Music + native playback. Cheap: a saved FairPlay session restores on a
+    /// background thread, so the window never waits for it.
+    #[cfg(feature = "real")]
+    pub fn real(creds: Credentials) -> Self {
+        let apple = lyra_apple::AppleMusic::new(creds);
+        let native = Arc::new(lyra_player::NativePlayback::new());
+        Self {
+            catalog: Arc::new(apple.clone()),
+            playback: native.clone(),
+            mock: false,
+            apple: Some(apple),
+            native: Some(native),
+        }
+    }
+
+    /// Picks the backend for this launch: mock with `--mock` or without the `real` feature.
+    pub fn for_launch(mock_flag: bool) -> Self {
+        #[cfg(feature = "real")]
+        if !mock_flag {
+            return Self::real(Credentials::default());
+        }
+        let _ = mock_flag;
+        Self::mock()
+    }
+
+    /// Hands new credentials to both catalog and playback. Blocking: call it on a worker.
+    pub fn apply_credentials(&self, creds: &Credentials) -> lyra_core::Result<()> {
+        #[cfg(feature = "real")]
+        if let Some(apple) = &self.apple {
+            apple.set_credentials(creds.clone());
+        }
+        self.playback.set_credentials(creds)
+    }
+
+    /// Signed-out catalog access needs only the developer token Apple's web player uses.
+    /// Blocking.
+    pub fn developer_token(&self) -> lyra_core::Result<String> {
+        #[cfg(feature = "real")]
+        if self.apple.is_some() {
+            return lyra_apple::AppleMusic::fetch_developer_token();
+        }
+        Ok(if self.mock {
+            "mock".into()
+        } else {
+            String::new()
+        })
+    }
+
+    /// Adds one catalog resource to the signed-in library. Blocking.
+    ///
+    /// Mock catalogs record the add so a later library fetch includes it.
+    /// `fail-library` is the mock failure id used by tests.
+    pub fn add_to_library(&self, kind: lyra_core::LibraryAdd, id: &str) -> lyra_core::Result<()> {
+        self.catalog.add_to_library(kind, id)
+    }
+
+    /// Adds a catalog song to the signed-in user's favorites. Blocking.
+    ///
+    /// Unfavorite is not in the public favorites API, so `favorite: false` fails
+    /// and the UI should revert. Mock builds have no Apple client.
+    pub fn set_favorite_song(&self, catalog_id: &str, favorite: bool) -> lyra_core::Result<()> {
+        #[cfg(feature = "real")]
+        if let Some(apple) = &self.apple {
+            return apple.set_favorite_song(catalog_id, favorite);
+        }
+        let _ = (catalog_id, favorite);
+        Err(lyra_core::Error::Other(
+            "apple music favorites unavailable".into(),
+        ))
+    }
+
+    /// The account's storefront once signed in. Blocking.
+    pub fn account_storefront(&self) -> lyra_core::Result<String> {
+        #[cfg(feature = "real")]
+        if let Some(apple) = &self.apple {
+            return apple.account_storefront();
+        }
+        Ok("us".into())
+    }
+}
+
+impl crate::account::AccountServices for Backend {
+    fn drm_account(&self) -> lyra_core::Result<lyra_core::DrmAccount> {
+        self.playback.drm_account()
+    }
+    fn developer_token(&self) -> lyra_core::Result<String> {
+        Backend::developer_token(self)
+    }
+    fn apply_credentials(&self, creds: &Credentials) -> lyra_core::Result<()> {
+        Backend::apply_credentials(self, creds)
+    }
+    fn account_storefront(&self) -> lyra_core::Result<String> {
+        Backend::account_storefront(self)
+    }
+}

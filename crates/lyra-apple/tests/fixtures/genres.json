@@ -1,0 +1,29 @@
+{
+  "data": [
+    {
+      "id": "34",
+      "type": "genres",
+      "attributes": { "name": "Music" }
+    },
+    {
+      "id": "14",
+      "type": "genres",
+      "attributes": { "name": "Pop", "parentId": "34", "parentName": "Music" }
+    },
+    {
+      "id": "18",
+      "type": "genres",
+      "attributes": { "name": "Hip-Hop/Rap", "parentId": "34", "parentName": "Music" }
+    },
+    {
+      "id": "21",
+      "type": "genres",
+      "attributes": { "name": "Rock", "parentId": "34", "parentName": "Music" }
+    },
+    {
+      "id": "1153",
+      "type": "genres",
+      "attributes": { "name": "K-Pop", "parentId": "14", "parentName": "Pop" }
+    }
+  ]
+}

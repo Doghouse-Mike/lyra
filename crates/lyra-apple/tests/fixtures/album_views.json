@@ -1,0 +1,105 @@
+{
+  "data": [
+    {
+      "id": "697194953",
+      "type": "albums",
+      "attributes": {
+        "name": "Discovery",
+        "artistName": "Daft Punk",
+        "releaseDate": "2001-03-12",
+        "genreNames": ["Dance"]
+      },
+      "relationships": {
+        "artists": {
+          "data": [{ "id": "5468295", "type": "artists", "attributes": { "name": "Daft Punk" } }]
+        },
+        "tracks": {
+          "data": [
+            {
+              "id": "697195462",
+              "type": "songs",
+              "attributes": {
+                "name": "One More Time",
+                "artistName": "Daft Punk",
+                "composerName": "Thomas Bangalter, Guy-Manuel de Homem-Christo"
+              },
+              "relationships": {
+                "composers": {
+                  "data": [
+                    {
+                      "id": "c1",
+                      "type": "artists",
+                      "attributes": { "name": "Should Not Override" }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "697195738",
+              "type": "songs",
+              "attributes": { "name": "Digital Love", "artistName": "Daft Punk" },
+              "relationships": {
+                "composers": {
+                  "data": [
+                    { "id": "c1", "type": "artists", "attributes": { "name": "Thomas Bangalter" } },
+                    {
+                      "id": "c2",
+                      "type": "artists",
+                      "attributes": { "name": "Guy-Manuel de Homem-Christo" }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "views": {
+        "related-albums": {
+          "data": [
+            {
+              "id": "1708115055",
+              "type": "albums",
+              "attributes": { "name": "Homework", "artistName": "Daft Punk", "releaseDate": "1997-01-20" }
+            },
+            {
+              "id": "697194953",
+              "type": "albums",
+              "attributes": { "name": "Discovery", "artistName": "Daft Punk" }
+            },
+            {
+              "id": "not-an-album",
+              "type": "playlists",
+              "attributes": { "name": "Skip me", "curatorName": "Apple Music" }
+            }
+          ]
+        },
+        "other-versions": {
+          "data": [
+            {
+              "id": "deluxe",
+              "type": "albums",
+              "attributes": {
+                "name": "Discovery (Remixes)",
+                "artistName": "Daft Punk",
+                "releaseDate": "2001-03-12"
+              },
+              "views": {
+                "related-albums": {
+                  "data": [
+                    {
+                      "id": "nested",
+                      "type": "albums",
+                      "attributes": { "name": "Should Stay Nested Away", "artistName": "Daft Punk" }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

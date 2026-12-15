@@ -1,0 +1,248 @@
+//! Apple Music continuous AutoPlay suggestions follow the user's queue without taking it over.
+use super::Lyra;
+use crate::queue::Repeat;
+use lyra_core::{PlayerState, StationTracks};
+
+// MusicKit web keeps ten AutoPlay picks and waits on long explicit queues.
+const TARGET: usize = 10;
+const MAX_UPCOMING: usize = 50;
+
+#[derive(Default)]
+pub struct Recommendations {
+    generation: u64,
+    station: Option<String>,
+    offset: usize,
+    pub loading: bool,
+    exhausted: bool,
+    advance_pending: bool,
+}
+
+impl Lyra {
+    pub(super) fn reset_recommendations(&mut self) {
+        self.queue.clear_suggestions();
+        self.recommendations = Recommendations {
+            generation: self.recommendations.generation.wrapping_add(1),
+            ..Default::default()
+        };
+    }
+
+    pub fn toggle_autoplay(&mut self) {
+        self.autoplay = !self.autoplay;
+        self.reset_recommendations();
+        self.save_soon();
+        self.sync_mpris();
+        self.refill_recommendations();
+    }
+
+    pub(super) fn refill_recommendations(&mut self) {
+        let missing = TARGET.saturating_sub(self.queue.suggestion_count());
+        if !self.autoplay
+            || self.station.is_some()
+            || self.repeat() != Repeat::Off
+            || self.recommendations.loading
+            || self.recommendations.exhausted
+            || missing == 0
+            || self.queue.remaining() > MAX_UPCOMING
+            || (!self.be.mock && !self.settings.creds.signed_in())
+        {
+            return;
+        }
+        let seeds = self.queue.autoplay_seeds();
+        if seeds.is_empty() {
+            return;
+        };
+        let feed = &mut self.recommendations;
+        let generation = feed.generation;
+        let station = feed.station.clone();
+        let offset = feed.offset;
+        feed.loading = true;
+        self.spawn(
+            "autoplay",
+            move |be| {
+                let id = match station {
+                    Some(id) => id,
+                    None => be.catalog.autoplay_station(&seeds)?,
+                };
+                let page = be.catalog.autoplay_tracks(&id, offset, missing)?;
+                Ok((id, page))
+            },
+            move |s, result| s.apply_recommendations(generation, result),
+        );
+    }
+
+    fn apply_recommendations(
+        &mut self,
+        generation: u64,
+        result: lyra_core::Result<(String, StationTracks)>,
+    ) -> bool {
+        let feed = &mut self.recommendations;
+        if generation != feed.generation {
+            return false;
+        }
+        feed.loading = false;
+        let advance = std::mem::take(&mut feed.advance_pending);
+        let (station, page) = match result {
+            Ok(page) => page,
+            Err(err) => {
+                log::warn!("Autoplay unavailable: {err}");
+                feed.exhausted = true;
+                return true;
+            }
+        };
+        feed.station = Some(station);
+        feed.offset += page.tracks.len();
+        let added = self.queue.suggest(page.tracks);
+        // A one-song refill can contain a duplicate. Keep the same cursor
+        // for the next track change, but never spin on an empty response.
+        feed.exhausted = !page.has_more || (added == 0 && self.queue.suggestion_count() == 0);
+        if added > 0 {
+            for tr in self.queue.upcoming(12) {
+                self.want_art(tr.artwork.as_ref(), crate::art::SMALL);
+            }
+            self.sync_mpris();
+            if advance && self.status.state == PlayerState::Ended {
+                self.next();
+            } else {
+                self.prefetch();
+            }
+        }
+        true
+    }
+
+    pub(super) fn wait_for_recommendations(&mut self) {
+        self.recommendations.advance_pending = self.recommendations.loading;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::Saved, backend::Backend};
+    use lyra_core::Track;
+
+    fn player() -> Lyra {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        app
+    }
+
+    fn seed() -> Track {
+        Backend::mock().catalog.song("170000000000").unwrap()
+    }
+
+    #[test]
+    fn search_row_and_infinity_button_manage_only_suggestions() {
+        use crate::app::{Load, Page, Panel};
+        use rune::{Env, Runtime, TextEdit};
+        let mut app = player();
+        app.boot();
+        app.page = Page::Search;
+        app.panel = Panel::Queue;
+        app.query = TextEdit::new("song");
+        app.results_for = "song".into();
+        let selected = seed();
+        let other = Track {
+            id: "other-result".into(),
+            ..seed()
+        };
+        app.results = Load::Ready(lyra_core::SearchResults {
+            songs: vec![selected.clone(), other],
+            ..Default::default()
+        });
+        let mut rt = Runtime::new(app, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        rt.frame(0.1);
+        rt.click(&format!("row-{}-0", selected.id));
+        assert_eq!(rt.state.now.as_ref().unwrap().id, selected.id);
+        assert_eq!(rt.state.queue.remaining(), 0);
+        assert!(rt.state.queue.suggestion_count() > 0);
+        assert!(
+            rt.state
+                .queue
+                .upcoming(30)
+                .iter()
+                .all(|t| t.id != "other-result")
+        );
+        rt.frame(0.1);
+        rt.click("autoplay");
+        assert!(!rt.state.autoplay);
+        assert!(rt.state.queue.upcoming(30).is_empty());
+        rt.frame(0.1);
+        rt.click("autoplay");
+        assert!(rt.state.queue.can_next());
+    }
+
+    #[test]
+    fn late_page_advances_an_ended_song_and_filters_duplicates() {
+        let mut app = player();
+        app.play_tracks(vec![seed()], 0, false);
+        app.reset_recommendations();
+        app.recommendations.loading = true;
+        app.status.state = PlayerState::Ended;
+        app.wait_for_recommendations();
+        let next = Track {
+            id: "unique".into(),
+            ..seed()
+        };
+        let page = StationTracks {
+            tracks: vec![seed(), next.clone(), next, Track::default()],
+            has_more: false,
+        };
+        app.apply_recommendations(app.recommendations.generation, Ok(("feed".into(), page)));
+        assert_eq!(app.now.as_ref().unwrap().id, "unique");
+        assert!(!app.queue.can_next());
+    }
+
+    #[test]
+    fn single_song_refills_and_manual_choices_go_first() {
+        let mut app = player();
+        app.play_tracks(vec![seed()], 0, false);
+        let initial = app.queue.upcoming(30);
+        assert!(initial.len() > 2);
+        assert!(initial.iter().all(|t| t.id != seed().id));
+        let original_station = app.recommendations.station.clone();
+        app.jump_upcoming(initial.len() - 2);
+        assert_eq!(app.recommendations.station, original_station);
+        assert_eq!(app.queue.upcoming(1)[0], *initial.last().unwrap());
+        assert_eq!(app.now.as_ref().unwrap().id, initial[initial.len() - 2].id);
+        assert!(app.queue.upcoming(30).len() > 1);
+        app.play_last(vec![Track {
+            id: "manual".into(),
+            ..seed()
+        }]);
+        assert_eq!(app.queue.upcoming(1)[0].id, "manual");
+        assert!(app.queue.suggestion_count() > 0);
+        app.toggle_autoplay();
+        assert_eq!(app.queue.upcoming(30).len(), 1);
+        app.next();
+        assert_eq!(app.now.as_ref().unwrap().id, "manual");
+        assert!(!app.queue.can_next());
+    }
+
+    #[test]
+    fn disabled_autoplay_and_stale_responses_cannot_extend_a_new_queue() {
+        let mut app = player();
+        app.play_tracks(vec![seed()], 0, false);
+        let old = app.recommendations.generation;
+        app.toggle_autoplay();
+        app.play_tracks(vec![seed()], 0, false);
+        assert!(!app.apply_recommendations(
+            old,
+            Ok((
+                "old".into(),
+                StationTracks {
+                    tracks: vec![Track {
+                        id: "late".into(),
+                        ..seed()
+                    }],
+                    has_more: true,
+                }
+            ))
+        ));
+        assert!(!app.queue.can_next());
+        app.toggle_autoplay();
+        assert!(app.queue.can_next());
+        app.cycle_repeat();
+        assert_eq!(app.queue.upcoming(30), vec![seed()]);
+    }
+}

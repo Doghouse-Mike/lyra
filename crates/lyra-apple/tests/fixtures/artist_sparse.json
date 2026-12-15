@@ -1,0 +1,12 @@
+{
+  "data": [
+    {
+      "id": "42",
+      "type": "artists",
+      "attributes": {
+        "name": "Sparse",
+        "genreNames": ["Jazz", "Music"]
+      }
+    }
+  ]
+}

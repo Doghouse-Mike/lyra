@@ -1,0 +1,16 @@
+[package]
+name = "lyra-mpris"
+description = "Linux MPRIS2 D-Bus media controls for the Lyra Apple Music client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+log = { workspace = true }
+lyra-core = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }

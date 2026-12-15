@@ -1,0 +1,18 @@
+[package]
+name = "lyra-scrobble"
+description = "Optional Last.fm scrobbling for the Lyra Apple Music client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+dirs = { workspace = true }
+log = { workspace = true }
+lyra-core = { workspace = true }
+md-5 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ureq = { workspace = true }

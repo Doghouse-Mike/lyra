@@ -1,0 +1,17 @@
+{
+  "data": [
+    {
+      "id": "p.RB1AAkGsv74Zkl",
+      "type": "library-playlists",
+      "href": "/v1/me/library/playlists/p.RB1AAkGsv74Zkl",
+      "attributes": {
+        "name": "Harbour Lights",
+        "description": { "standard": "Night drives" },
+        "canEdit": true,
+        "isPublic": false,
+        "hasCatalog": false,
+        "dateAdded": "2021-09-30T13:28:29Z"
+      }
+    }
+  ]
+}

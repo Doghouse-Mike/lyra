@@ -1,0 +1,58 @@
+{
+  "data": [
+    {
+      "id": "ra.1498157166",
+      "type": "stations",
+      "href": "/v1/catalog/us/stations/ra.1498157166",
+      "attributes": {
+        "playParams": {
+          "id": "ra.1498157166",
+          "kind": "radioStation",
+          "format": "stream",
+          "stationHash": "CgkIBRoF7qCwygUQBA",
+          "hasDrm": true,
+          "mediaType": 0
+        },
+        "editorialNotes": {
+          "name": "Apple Music Country",
+          "short": "Where it sounds like home.",
+          "tagline": "Where it sounds like home."
+        },
+        "artwork": {
+          "width": 4320,
+          "height": 1080,
+          "url": "https://is5-ssl.mzstatic.com/image/thumb/Features114/v4/89/e2/66/89e266ee-454e-87e7-e108-dea53c54da6a/country.png/{w}x{h}sr.jpg",
+          "bgColor": "f4f4f4",
+          "textColor1": "000000",
+          "textColor2": "142234",
+          "textColor3": "3a412d",
+          "textColor4": "364354"
+        },
+        "isLive": true,
+        "mediaKind": "audio",
+        "url": "https://music.apple.com/us/station/apple-music-country/ra.1498157166",
+        "name": "Apple Music Country"
+      }
+    },
+    {
+      "id": "ra.1498155548",
+      "type": "stations",
+      "href": "/v1/catalog/us/stations/ra.1498155548",
+      "attributes": {
+        "isLive": true,
+        "mediaKind": "audio",
+        "name": "Apple Music Hits",
+        "editorialNotes": {
+          "short": "Songs you know and love.",
+          "tagline": "Songs you know and love."
+        },
+        "playParams": {
+          "id": "ra.1498155548",
+          "kind": "radioStation",
+          "format": "stream"
+        },
+        "url": "https://music.apple.com/us/station/apple-music-hits/ra.1498155548"
+      }
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+POST https://amp-api.music.apple.com/v1/me/library/playlists
+{"attributes":{"description":"Night drives","name":"Harbour Lights"},"relationships":{"tracks":{"data":[{"id":"907242702","type":"songs"},{"id":"i.4Xk","type":"library-songs"},{"id":"159468287","type":"music-videos"}]}}}

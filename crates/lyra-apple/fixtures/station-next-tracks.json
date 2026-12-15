@@ -1,0 +1,38 @@
+{
+  "data": [
+    {
+      "id": "697195462",
+      "type": "songs",
+      "attributes": {
+        "name": "One More Time",
+        "artistName": "Daft Punk",
+        "albumName": "Discovery",
+        "durationInMillis": 320357,
+        "trackNumber": 1
+      },
+      "relationships": {
+        "albums": {
+          "data": [{ "id": "697194953", "type": "albums" }]
+        },
+        "artists": {
+          "data": [{ "id": "5468295", "type": "artists" }]
+        }
+      }
+    },
+    {
+      "id": "617154367",
+      "type": "songs",
+      "attributes": {
+        "name": "Get Lucky",
+        "artistName": "Daft Punk",
+        "albumName": "Random Access Memories",
+        "durationInMillis": 248000
+      }
+    },
+    {
+      "id": "ra.skip",
+      "type": "stations",
+      "attributes": { "name": "Not a song" }
+    }
+  ]
+}

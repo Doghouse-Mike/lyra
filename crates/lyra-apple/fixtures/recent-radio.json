@@ -1,0 +1,24 @@
+{
+  "data": [
+    {
+      "id": "ra.1498157166",
+      "type": "stations",
+      "href": "/v1/catalog/us/stations/ra.1498157166",
+      "attributes": {
+        "isLive": true,
+        "mediaKind": "audio",
+        "name": "Apple Music Country",
+        "editorialNotes": {
+          "short": "Where it sounds like home.",
+          "tagline": "Where it sounds like home."
+        },
+        "playParams": {
+          "id": "ra.1498157166",
+          "kind": "radioStation",
+          "format": "stream"
+        },
+        "url": "https://music.apple.com/us/station/apple-music-country/ra.1498157166"
+      }
+    }
+  ]
+}

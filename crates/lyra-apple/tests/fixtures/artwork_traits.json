@@ -1,0 +1,17 @@
+{
+  "id": "1",
+  "type": "songs",
+  "attributes": {
+    "name": "Atmos",
+    "artistName": "Test",
+    "audioTraits": ["hi-res-lossless", "spatial", "lossy-stereo"],
+    "artwork": {
+      "url": "https://example.test/{w}x{h}bb.jpg",
+      "width": 1400,
+      "height": 1400,
+      "bgColor": "#aabbcc",
+      "textColor1": "ffffff",
+      "textColor2": ""
+    }
+  }
+}

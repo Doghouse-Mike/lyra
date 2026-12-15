@@ -1,0 +1,10 @@
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line">
+  <body>
+    <div>
+      <p begin="1:02.345" end="1:06.100">We're up all night &amp; <!-- secret --> <span>get lucky</span></p>
+      <p begin="12.3s" end="15.0s">Line <span>two</span></p>
+      <p begin="00:01:02.345" end="00:01:08.000"><span begin="00:01:02.345" end="00:01:03.000">Around</span> the world</p>
+      <p>Untimed leftover</p>
+    </div>
+  </body>
+</tt>

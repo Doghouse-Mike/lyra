@@ -1,0 +1,7 @@
+# Lyra's C: the abort guard (crates/lyra-fairplay/src/android/guard.c) and the Android
+# stub (android/stubs/stub.c).
+BasedOnStyle: LLVM
+IndentWidth: 4
+BreakBeforeBraces: Linux
+ColumnLimit: 100
+SortIncludes: Never

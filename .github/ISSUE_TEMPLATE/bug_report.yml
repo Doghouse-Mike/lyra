@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a crash, playback glitch, UI defect, or build problem in Lyra
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please make sure you do not include Apple ID credentials, `MUSIC_TOKEN`, or session files in your report.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Lyra
+        2. Play a 24-bit/192 kHz lossless track
+        3. ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Lyra version or commit
+      placeholder: "e.g. v0.1.0 (AppImage), tarball, or commit SHA"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Linux environment
+      description: Distro, desktop/compositor (Wayland/X11), PipeWire version, and audio output/DAC
+      placeholder: "e.g. Arch Linux, Hyprland (Wayland), PipeWire 1.2, USB DAC"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Run with `RUST_LOG=info lyra` if helpful (redact any personal details).
+      render: shell

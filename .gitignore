@@ -1,0 +1,28 @@
+# Build output
+/target/
+/dist/
+/.installer-stage/
+/android/stubs/out/
+*.AppImage
+
+# Headless UI renders
+/crates/lyra-app/snaps/
+
+# Apple's FairPlay libraries and account sessions: proprietary or private, never committed.
+rootfs/
+MUSIC_TOKEN
+STOREFRONT_ID
+adi.pb
+fsi.pdat
+IC-Info.sids
+mpl_db/
+
+# Local tooling and editor files
+.claude/
+CLAUDE.md
+.agents/
+/.mcp.json
+.DS_Store
+*.swp
+.idea/
+.vscode/settings.json

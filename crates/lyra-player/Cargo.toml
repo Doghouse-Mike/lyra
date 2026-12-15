@@ -1,0 +1,19 @@
+[package]
+name = "lyra-player"
+description = "Lyra's native playback service: lyra_core::Playback over lyra-stream, lyra-fairplay and lyra-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+lyra-core.workspace = true
+lyra-stream.workspace = true
+lyra-fairplay.workspace = true
+lyra-audio.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+lyra-apple.workspace = true
+env_logger.workspace = true

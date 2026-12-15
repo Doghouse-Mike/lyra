@@ -1,0 +1,72 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lyra-core",
+    "crates/lyra-audio",
+    "crates/lyra-stream",
+    "crates/lyra-fairplay",
+    "crates/lyra-player",
+    "crates/lyra-apple",
+    "crates/lyra-signin",
+    "crates/lyra-mpris",
+    "crates/lyra-scrobble",
+    "crates/lyra-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+authors = ["Vekhyat Jain"]
+repository = "https://github.com/vekhyat/lyra"
+homepage = "https://github.com/vekhyat/lyra"
+keywords = ["apple-music", "audio", "alac", "pipewire", "linux"]
+categories = ["multimedia::audio"]
+
+[workspace.dependencies]
+lyra-core = { path = "crates/lyra-core" }
+lyra-apple = { path = "crates/lyra-apple" }
+lyra-stream = { path = "crates/lyra-stream" }
+lyra-fairplay = { path = "crates/lyra-fairplay" }
+lyra-audio = { path = "crates/lyra-audio" }
+lyra-player = { path = "crates/lyra-player" }
+lyra-mpris = { path = "crates/lyra-mpris" }
+lyra-scrobble = { path = "crates/lyra-scrobble" }
+
+# Rune: pinned dev rev. Every Rune line, and every [patch.crates-io] line below, must use the
+# same URL and rev (crates/rune/README.md "Depending on Rune").
+rune = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+# Blocking HTTP keeps the libraries runtime-free: Rune runs work on rune::task::spawn threads.
+ureq = { version = "3", features = ["json"] }
+url = "2"
+regex = "1"
+dirs = "6"
+zbus = "5"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+
+[profile.dev]
+# Keep dev build artifacts compact: line tables are enough for backtraces.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

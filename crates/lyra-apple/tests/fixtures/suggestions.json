@@ -1,0 +1,41 @@
+{
+  "results": {
+    "suggestions": [
+      { "kind": "terms", "searchTerm": "daft punk" },
+      { "kind": "terms", "displayTerm": "daft punk alive" },
+      {
+        "kind": "topResults",
+        "displayTerm": "Daft Punk",
+        "content": {
+          "id": "5468295",
+          "type": "artists",
+          "attributes": {
+            "name": "Daft Punk",
+            "artwork": {
+              "url": "https://example.test/art/{w}x{h}bb.jpg",
+              "width": 4000,
+              "height": 4000,
+              "bgColor": "111111"
+            }
+          }
+        }
+      },
+      {
+        "kind": "topResults",
+        "content": {
+          "id": "697194953",
+          "type": "albums",
+          "attributes": {
+            "name": "Discovery",
+            "artistName": "Daft Punk",
+            "artwork": {
+              "url": "https://example.test/album/{w}x{h}bb.jpg",
+              "width": 3000,
+              "height": 3000
+            }
+          }
+        }
+      }
+    ]
+  }
+}

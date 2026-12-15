@@ -1,0 +1,23 @@
+{
+  "data": [
+    {
+      "id": "ra.123",
+      "type": "stations",
+      "href": "/v1/catalog/us/stations/ra.123",
+      "attributes": {
+        "name": "Neon Tides Radio",
+        "isLive": false,
+        "mediaKind": "audio",
+        "url": "https://music.apple.com/us/station/neon-tides-radio/ra.123",
+        "playParams": {
+          "id": "ra.123",
+          "kind": "radioStation",
+          "format": "tracks"
+        },
+        "editorialNotes": {
+          "tagline": "Started from Halo"
+        }
+      }
+    }
+  ]
+}

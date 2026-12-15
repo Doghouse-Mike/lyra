@@ -1,0 +1,35 @@
+{
+  "data": [
+    {
+      "id": "r.noart",
+      "type": "library-artists",
+      "href": "/v1/me/library/artists/r.noart",
+      "attributes": {
+        "name": "The Beatles"
+      },
+      "relationships": {
+        "catalog": {
+          "href": "/v1/me/library/artists/r.noart/catalog",
+          "data": [
+            {
+              "id": "136975",
+              "type": "artists",
+              "attributes": {
+                "name": "The Beatles",
+                "artwork": {
+                  "url": "https://example.test/beatles/{w}x{h}bb.jpg",
+                  "width": 1200,
+                  "height": 1200,
+                  "bgColor": "111111",
+                  "textColor1": "ffffff",
+                  "textColor2": "eeeeee"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "next": "/v1/me/library/artists?offset=100"
+}

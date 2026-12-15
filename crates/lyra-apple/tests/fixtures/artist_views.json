@@ -1,0 +1,175 @@
+{
+  "data": [
+    {
+      "id": "5468295",
+      "type": "artists",
+      "attributes": {
+        "name": "Daft Punk",
+        "genreNames": ["Dance", "Music"],
+        "artistBio": "French duo of Thomas Bangalter and Guy-Manuel de Homem-Christo.",
+        "origin": "Paris, France",
+        "bornOrFormed": "1993",
+        "isGroup": true,
+        "artwork": {
+          "url": "https://example.test/square/{w}x{h}bb.jpg",
+          "width": 2000,
+          "height": 2000,
+          "bgColor": "1a1a2e"
+        },
+        "editorialArtwork": {
+          "bannerUber": {
+            "url": "https://example.test/banner/{w}x{h}bb.jpg",
+            "width": 4320,
+            "height": 1080,
+            "bgColor": "101018"
+          },
+          "subscriptionHero": {
+            "url": "https://example.test/hero/{w}x{h}bb.jpg",
+            "width": 2400,
+            "height": 2400
+          }
+        }
+      },
+      "relationships": {
+        "albums": {
+          "data": [
+            {
+              "id": "697194953",
+              "type": "albums",
+              "attributes": {
+                "name": "Discovery",
+                "artistName": "Daft Punk",
+                "isSingle": false,
+                "releaseDate": "2001-03-12"
+              }
+            },
+            {
+              "id": "single-rel",
+              "type": "albums",
+              "attributes": {
+                "name": "Robot Rock - Single",
+                "artistName": "Daft Punk",
+                "isSingle": true
+              }
+            }
+          ]
+        }
+      },
+      "views": {
+        "top-songs": {
+          "data": [
+            {
+              "id": "697195462",
+              "type": "songs",
+              "attributes": { "name": "One More Time", "artistName": "Daft Punk", "durationInMillis": 320000 }
+            },
+            {
+              "id": "697195738",
+              "type": "songs",
+              "attributes": { "name": "Digital Love", "artistName": "Daft Punk", "durationInMillis": 301000 }
+            }
+          ]
+        },
+        "latest-release": {
+          "data": [
+            {
+              "id": "1708115055",
+              "type": "albums",
+              "attributes": {
+                "name": "Random Access Memories (Drumless Edition)",
+                "artistName": "Daft Punk",
+                "releaseDate": "2023-11-17"
+              }
+            }
+          ]
+        },
+        "singles": {
+          "data": [
+            {
+              "id": "single-rel",
+              "type": "albums",
+              "attributes": { "name": "Robot Rock - Single", "artistName": "Daft Punk" }
+            }
+          ]
+        },
+        "compilation-albums": {
+          "data": [
+            {
+              "id": "comp-1",
+              "type": "albums",
+              "attributes": { "name": "Musique Vol. 1", "artistName": "Daft Punk", "releaseDate": "2006-04-04" }
+            }
+          ]
+        },
+        "appears-on-albums": {
+          "data": [
+            {
+              "id": "starboy",
+              "type": "albums",
+              "attributes": { "name": "Starboy", "artistName": "The Weeknd" }
+            },
+            {
+              "id": "697194953",
+              "type": "albums",
+              "attributes": { "name": "Discovery", "artistName": "Daft Punk" }
+            }
+          ]
+        },
+        "featured-playlists": {
+          "data": [
+            {
+              "id": "pl.essentials",
+              "type": "playlists",
+              "attributes": {
+                "name": "Daft Punk Essentials",
+                "curatorName": "Apple Music"
+              }
+            }
+          ]
+        },
+        "similar-artists": {
+          "data": [
+            {
+              "id": "201955086",
+              "type": "artists",
+              "attributes": {
+                "name": "Justice",
+                "genreNames": ["Dance", "Music"],
+                "artwork": {
+                  "url": "https://example.test/justice/{w}x{h}bb.jpg",
+                  "width": 1400,
+                  "height": 1400
+                }
+              },
+              "views": {
+                "similar-artists": {
+                  "data": [
+                    { "id": "5468295", "type": "artists", "attributes": { "name": "Daft Punk" } }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "top-music-videos": {
+          "data": [
+            {
+              "id": "697195999",
+              "type": "music-videos",
+              "attributes": {
+                "name": "One More Time",
+                "artistName": "Daft Punk",
+                "durationInMillis": 320000,
+                "artwork": {
+                  "url": "https://example.test/video/{w}x{h}mv.jpg",
+                  "width": 1920,
+                  "height": 1080
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

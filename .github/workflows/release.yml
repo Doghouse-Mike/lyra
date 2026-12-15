@@ -1,0 +1,231 @@
+name: Release
+
+# GitHub release of the Linux tarball and AppImage.
+# Tag pushes (v*) build and publish that tag. workflow_dispatch builds the tag named in the input.
+# Apple's FairPlay libraries are never packaged: scripts/package-lyra.sh refuses them, and
+# the upload step scans the archives again before anything is attached.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and attach packages to (e.g. v0.1.0)
+        required: true
+        type: string
+
+# contents: write creates the draft release and uploads assets. No other scope is used.
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Linux AppImage and tarball
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      # ubuntu-22.04 has no libwebkit2gtk-4.1, which lyra-signin links. 24.04's glibc is 2.39.
+      LYRA_MAX_GLIBC: "2.39"
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Verify Android linker binaries
+        run: |
+          set -euo pipefail
+          for f in android/libhybris-core.so android/hybris-linker/q.so; do
+            if [ ! -f "$f" ] || [ "$(od -An -t x1 -N 4 "$f" | tr -d ' \n')" != "7f454c46" ]; then
+              echo "error: $f is missing or is not an ELF binary" >&2
+              exit 1
+            fi
+          done
+
+      - name: Read rust-toolchain.toml
+        id: rust-toolchain
+        run: |
+          channel=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "could not read toolchain.channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "Pinned Rust toolchain: $channel"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
+      - name: Install build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            binutils \
+            curl \
+            pkg-config \
+            libpipewire-0.3-dev libclang-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            librsvg2-bin \
+            desktop-file-utils
+
+      - name: Require the tag to match Cargo.toml
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v*) ;;
+            *) echo "error: tag must match v* (got $TAG)" >&2; exit 1 ;;
+          esac
+          cargo_ver=$(awk '
+            /^\[workspace\.package\]/ { in_sec = 1; next }
+            /^\[/ { if (in_sec) exit }
+            in_sec && /^[[:space:]]*version[[:space:]]*=/ {
+              line = $0
+              sub(/^[^"]*"/, "", line)
+              sub(/".*$/, "", line)
+              print line
+              exit
+            }
+          ' Cargo.toml)
+          tag_ver="${TAG#v}"
+          if [ -z "$cargo_ver" ] || [ "$cargo_ver" != "$tag_ver" ]; then
+            echo "error: tag $TAG does not match Cargo.toml version ${cargo_ver:-<missing>}" >&2
+            exit 1
+          fi
+          echo "Releasing Lyra $cargo_ver"
+
+      - name: Build Lyra
+        run: bash scripts/build-lyra.sh
+
+      - name: Check glibc baseline
+        run: bash scripts/check-glibc.sh dist/lyra "$LYRA_MAX_GLIBC"
+
+      - name: Package AppImage and tarball
+        run: bash scripts/package-lyra.sh
+
+      - name: Reject FairPlay libraries in the archives
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tarballs=(dist/Lyra-*-x86_64.tar.gz)
+          appimages=(dist/Lyra-*-x86_64.AppImage)
+          shopt -u nullglob
+          if [ "${#tarballs[@]}" -ne 1 ] || [ "${#appimages[@]}" -ne 1 ]; then
+            echo "error: expected one tarball and one AppImage in dist/" >&2
+            exit 1
+          fi
+
+          mapfile -t names < <(awk '/^[0-9a-f]{64}[[:space:]]+/ { print $2 }' android/fairplay-libs.lock)
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "error: android/fairplay-libs.lock has no library names" >&2
+            exit 1
+          fi
+          secrets=(MUSIC_TOKEN STOREFRONT_ID adi.pb fsi.pdat IC-Info.sids)
+
+          reject() {
+            local label="$1"
+            local path="$2"
+            local base="${path##*/}"
+            local name secret
+            case "$path" in
+              */rootfs|*/rootfs/*|rootfs|rootfs/*)
+                echo "error: refusing to upload $label: $path" >&2
+                exit 1
+                ;;
+            esac
+            for name in "${names[@]}"; do
+              if [ "$base" = "$name" ]; then
+                echo "error: refusing to upload $label: FairPlay library $path" >&2
+                exit 1
+              fi
+            done
+            for secret in "${secrets[@]}"; do
+              if [ "$base" = "$secret" ]; then
+                echo "error: refusing to upload $label: DRM credential $path" >&2
+                exit 1
+              fi
+            done
+          }
+
+          while IFS= read -r path; do
+            reject "tarball" "$path"
+          done < <(tar -tzf "${tarballs[0]}")
+
+          extract="$(mktemp -d)"
+          trap 'rm -rf "$extract"' EXIT
+          cp -- "${appimages[0]}" "$extract/Lyra.AppImage"
+          chmod +x "$extract/Lyra.AppImage"
+          (cd "$extract" && ./Lyra.AppImage --appimage-extract >/dev/null)
+          while IFS= read -r -d '' path; do
+            reject "AppImage" "${path#"$extract"/squashfs-root/}"
+          done < <(find "$extract/squashfs-root" -print0)
+          echo "Archives do not contain FairPlay libraries or DRM session files."
+
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- Lyra-*-x86_64.AppImage Lyra-*-x86_64.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub release with packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes="${RUNNER_TEMP}/release-notes.md"
+          ver="${TAG#v}"
+          cat > "$notes" <<EOF
+          ## Install
+
+          **One-line install (recommended):**
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash
+          \`\`\`
+
+          **Or download the AppImage below**, mark it executable in file properties, and double-click to launch.
+
+          ---
+
+          EOF
+          awk -v ver="$ver" '
+            $0 ~ "^## \\[" ver "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md >> "$notes"
+          printf '\n> **Note:** Apple FairPlay libraries are not bundled in release packages. Lyra automatically downloads and SHA-256-verifies them on first launch.\n' >> "$notes"
+
+          shopt -s nullglob
+          files=(dist/Lyra-*-x86_64.AppImage dist/Lyra-*-x86_64.tar.gz dist/SHA256SUMS)
+          shopt -u nullglob
+          if [ "${#files[@]}" -ne 3 ]; then
+            echo "error: expected AppImage, tarball and SHA256SUMS, found ${#files[@]} files" >&2
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --draft=false --title "Lyra $TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --verify-tag \
+              --title "Lyra $TAG" \
+              --notes-file "$notes"
+          fi

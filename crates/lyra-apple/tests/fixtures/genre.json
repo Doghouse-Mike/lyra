@@ -1,0 +1,14 @@
+{
+  "data": [
+    {
+      "id": "14",
+      "type": "genres",
+      "href": "/v1/catalog/us/genres/14",
+      "attributes": {
+        "name": "Pop",
+        "parentId": "34",
+        "parentName": "Music"
+      }
+    }
+  ]
+}

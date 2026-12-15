@@ -1,0 +1,798 @@
+//! The "…" menus on songs, albums and playlists, as in Music: Play Next, Play Last,
+//! Favourite, Go to Album/Artist, and Move Up/Down in playlists you can reorder. macOS and
+//! Windows show the system menu; elsewhere a Liquid Glass menu anchored to the "…" button.
+
+use lyra_core::Track;
+use rune::{Align, Color, Drag, El, Phase, PopupItem, PopupMenu, Side, Tx, col, el, row, text};
+
+use crate::app::{Load, Lyra, Page};
+use crate::icons;
+use crate::share;
+use crate::theme::{self, Theme};
+use crate::ui::kit::{Tint, glass, ic};
+
+/// What a menu acts on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuTarget {
+    /// A song; `playlist` is the playlist id and row when it sits in one.
+    Track {
+        track: Box<Track>,
+        playlist: Option<(String, usize)>,
+    },
+    Album(String),
+    Playlist(String),
+    /// An artist page. Create Station and Copy Link. Add to Library does not accept artists.
+    Artist(String),
+    /// The playbar's "…" menu: MiniPlayer toggle and actions for the current song.
+    Player,
+}
+
+/// The in-app menu while it is open: what it is for and the key of the button it hangs from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenMenu {
+    pub target: MenuTarget,
+    pub anchor: String,
+}
+
+/// A playlist row being dragged by its grip, from row `from` towards row `to`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowDrag {
+    pub playlist: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Line {
+    Item {
+        id: &'static str,
+        title: String,
+        enabled: bool,
+    },
+    Sep,
+}
+
+fn item(id: &'static str, title: impl Into<String>) -> Line {
+    Line::Item {
+        id,
+        title: title.into(),
+        enabled: true,
+    }
+}
+
+fn item_if(id: &'static str, title: impl Into<String>, enabled: bool) -> Line {
+    Line::Item {
+        id,
+        title: title.into(),
+        enabled,
+    }
+}
+
+/// The menu's lines for `target` in the current state.
+pub fn lines(s: &Lyra, target: &MenuTarget) -> Vec<Line> {
+    let mut lines = match target {
+        MenuTarget::Track { track, playlist } => {
+            let queueable = s.station.is_none();
+            let mut v = vec![
+                item_if("next", "Play Next", queueable),
+                item_if("last", "Play Last", queueable),
+                Line::Sep,
+                item(
+                    "fav",
+                    if s.is_favorite(track) {
+                        "Undo Favourite"
+                    } else {
+                        "Favourite"
+                    },
+                ),
+                item("station", "Create Station"),
+            ];
+            if track.album_id.is_some() || track.artist_id.is_some() {
+                v.push(Line::Sep);
+            }
+            if track.album_id.is_some() {
+                v.push(item("album", "Go to Album"));
+            }
+            if track.artist_id.is_some() {
+                v.push(item("artist", "Go to Artist"));
+            }
+            v.push(Line::Sep);
+            v.push(item("add", "Add to Playlist"));
+            v.push(item("info", "Get Info"));
+            if let Some((pid, i)) = playlist
+                && s.can_reorder(pid)
+            {
+                let n = playlist_len(s, pid);
+                v.push(Line::Sep);
+                v.push(item_if("up", "Move Up", *i > 0));
+                v.push(item_if("down", "Move Down", i + 1 < n));
+            }
+            push_library_share(
+                &mut v,
+                s.track_in_library(track),
+                !track.id.trim().is_empty(),
+            );
+            v
+        }
+        MenuTarget::Album(id) => {
+            let ready = s.albums.get(id).and_then(Load::ready);
+            let queueable = s.station.is_none();
+            let mut v = vec![
+                item("play", "Play"),
+                item("shuffle", "Shuffle"),
+                item_if("next", "Play Next", queueable),
+                item_if("last", "Play Last", queueable),
+                Line::Sep,
+                item("station", "Create Station"),
+            ];
+            if ready.is_some_and(|a| a.artist_id.is_some()) {
+                v.push(Line::Sep);
+                v.push(item("artist", "Go to Artist"));
+            }
+            v.push(Line::Sep);
+            v.push(item("add", "Add to Playlist"));
+            push_library_share(&mut v, s.album_id_in_library(id), !id.trim().is_empty());
+            v
+        }
+        MenuTarget::Playlist(id) => {
+            let mut v = vec![
+                item("play", "Play"),
+                item("shuffle", "Shuffle"),
+                item("next", "Play Next"),
+                item("last", "Play Last"),
+            ];
+            let library = s
+                .playlists
+                .get(id)
+                .and_then(Load::ready)
+                .is_some_and(|p| p.is_library);
+            if library {
+                v.push(Line::Sep);
+                v.push(item(
+                    "pin",
+                    if s.is_playlist_pinned(id) {
+                        "Unpin Playlist"
+                    } else {
+                        "Pin Playlist"
+                    },
+                ));
+            }
+            if s.has_custom_order(id) {
+                v.push(Line::Sep);
+                v.push(item("reset", "Restore Apple Music Order"));
+            }
+            push_library_share(&mut v, s.playlist_id_in_library(id), !id.trim().is_empty());
+            v
+        }
+        MenuTarget::Artist(_) => {
+            let mut v = vec![item("station", "Create Station")];
+            push_library_share(&mut v, true, false);
+            v
+        }
+        MenuTarget::Player => {
+            let mut v = vec![item(
+                "miniplayer",
+                if s.mini.active {
+                    "Exit MiniPlayer"
+                } else {
+                    "Switch to MiniPlayer"
+                },
+            )];
+            if let Some(track) = &s.now {
+                v.push(item("now-playing", "Full-Screen Now Playing"));
+                v.push(Line::Sep);
+                v.push(item(
+                    "fav",
+                    if s.is_favorite(track) {
+                        "Undo Favourite"
+                    } else {
+                        "Favourite"
+                    },
+                ));
+                if track.album_id.is_some() || track.artist_id.is_some() {
+                    v.push(Line::Sep);
+                }
+                if track.album_id.is_some() {
+                    v.push(item("album", "Go to Album"));
+                }
+                if track.artist_id.is_some() {
+                    v.push(item("artist", "Go to Artist"));
+                }
+            }
+            v
+        }
+    };
+    if !s.be.mock
+        && let Some(pin) = crate::app::downloads::pin_for(target)
+    {
+        let stored = s
+            .downloads
+            .collections
+            .ready()
+            .and_then(|items| items.iter().find(|collection| collection.pin == pin));
+        let busy = s.downloads.busy();
+        let downloading = s
+            .downloads
+            .active
+            .as_ref()
+            .is_some_and(|active| active.pin == pin);
+        let ready = match target {
+            MenuTarget::Album(id) => s
+                .albums
+                .values()
+                .filter_map(Load::ready)
+                .any(|album| &album.id == id && !album.tracks.is_empty()),
+            MenuTarget::Playlist(id) => s
+                .playlists
+                .values()
+                .filter_map(Load::ready)
+                .any(|playlist| &playlist.id == id && !playlist.tracks.is_empty()),
+            _ => true,
+        };
+        if downloading || ready || stored.is_some() {
+            lines.push(Line::Sep);
+            if downloading {
+                lines.push(item_if("download", "Downloading…", false));
+            } else if stored.is_some_and(|c| c.complete()) {
+                lines.push(item_if("remove-download", "Remove download", !busy));
+            } else {
+                lines.push(item_if("download", "Download", !busy && ready));
+                if stored.is_some() {
+                    lines.push(item_if("remove-download", "Remove download", !busy));
+                }
+            }
+        }
+    }
+    lines
+}
+/// "Add to Library" only when the resource is not already in the library.
+/// "Copy Link" is always offered. Apple documents no remove-from-library call.
+fn push_library_share(v: &mut Vec<Line>, in_library: bool, can_add: bool) {
+    if !v.is_empty() {
+        v.push(Line::Sep);
+    }
+    if can_add && !in_library {
+        v.push(item("add-lib", "Add to Library"));
+    }
+    v.push(item("share", "Copy Link"));
+}
+
+fn playlist_len(s: &Lyra, id: &str) -> usize {
+    s.playlists
+        .get(id)
+        .and_then(Load::ready)
+        .map_or(0, |p| p.tracks.len())
+}
+
+fn tracks_for(s: &Lyra, target: &MenuTarget) -> Vec<Track> {
+    match target {
+        MenuTarget::Track { track, .. } => vec![(**track).clone()],
+        MenuTarget::Album(id) => s
+            .albums
+            .get(id)
+            .and_then(Load::ready)
+            .map(|a| a.tracks.clone())
+            .unwrap_or_default(),
+        MenuTarget::Playlist(id) => s
+            .playlists
+            .get(id)
+            .and_then(Load::ready)
+            .map(|p| p.tracks.clone())
+            .unwrap_or_default(),
+        MenuTarget::Artist(_) => Vec::new(),
+        MenuTarget::Player => s.now.clone().into_iter().collect(),
+    }
+}
+
+/// Carries out the picked line.
+pub fn run(s: &mut Lyra, tx: &mut Tx, target: &MenuTarget, id: &str) {
+    match (id, target) {
+        ("download", target) => s.pin_target(target),
+        ("remove-download", target) => {
+            if let Some(pin) = crate::app::downloads::pin_for(target) {
+                s.remove_download(pin);
+            }
+        }
+        ("miniplayer", MenuTarget::Player) => s.toggle_miniplayer(tx),
+        ("now-playing", MenuTarget::Player) => {
+            if s.mini.active {
+                s.set_miniplayer(false, tx);
+            }
+            s.open_fullscreen();
+        }
+        ("fav", MenuTarget::Player) => {
+            if let Some(tr) = s.now.clone() {
+                s.toggle_favorite(&tr);
+            }
+        }
+        ("album", MenuTarget::Player) => {
+            if let Some(a) = s.now.as_ref().and_then(|tr| tr.album_id.clone()) {
+                s.go(Page::Album(a));
+            }
+        }
+        ("artist", MenuTarget::Player) => {
+            if let Some(a) = s.now.as_ref().and_then(|tr| tr.artist_id.clone()) {
+                s.go(Page::Artist(a));
+            }
+        }
+        ("next", _) => s.play_next(tracks_for(s, target)),
+        ("last", _) => s.play_last(tracks_for(s, target)),
+        ("play" | "shuffle", MenuTarget::Album(a)) => s.play_album(a, 0, id == "shuffle"),
+        ("play" | "shuffle", MenuTarget::Playlist(p)) => s.play_playlist(p, 0, id == "shuffle"),
+        ("fav", MenuTarget::Track { track, .. }) => s.toggle_favorite(track),
+        ("add-lib", MenuTarget::Track { track, .. }) => s.add_track_to_library(track),
+        ("add-lib", MenuTarget::Album(id)) => s.add_album_to_library(id),
+        ("add-lib", MenuTarget::Playlist(id)) => s.add_playlist_to_library(id),
+        ("share", _) => {
+            if let Some(url) = share_url(s, target) {
+                tx.copy(url);
+                s.show_toast("Link copied");
+            }
+        }
+        ("album", MenuTarget::Track { track, .. }) => {
+            if let Some(a) = &track.album_id {
+                s.go(Page::Album(a.clone()));
+            }
+        }
+        ("artist", MenuTarget::Track { track, .. }) => {
+            if let Some(a) = &track.artist_id {
+                s.go(Page::Artist(a.clone()));
+            }
+        }
+        ("info", MenuTarget::Track { track, .. }) => {
+            s.open_track_info((**track).clone());
+        }
+        ("artist", MenuTarget::Album(a)) => {
+            let artist = s
+                .albums
+                .get(a)
+                .and_then(Load::ready)
+                .and_then(|a| a.artist_id.clone());
+            if let Some(a) = artist {
+                s.go(Page::Artist(a));
+            }
+        }
+        (
+            "up" | "down",
+            MenuTarget::Track {
+                playlist: Some((pid, i)),
+                ..
+            },
+        ) => {
+            let to = if id == "up" { i.wrapping_sub(1) } else { i + 1 };
+            s.move_playlist_track(pid, *i, to);
+        }
+        ("station", MenuTarget::Track { track, .. }) => s.create_station_from_song(&track.id),
+        ("station", MenuTarget::Album(id)) => s.create_station_from_album(id),
+        ("station", MenuTarget::Artist(id)) => s.create_station_from_artist(id),
+        ("pin", MenuTarget::Playlist(p)) => s.toggle_playlist_pin(p),
+        ("reset", MenuTarget::Playlist(p)) => s.reset_track_order(p),
+        ("add", target) => {
+            let anchor = s
+                .menu
+                .as_ref()
+                .map(|menu| menu.anchor.clone())
+                .unwrap_or_default();
+            let tracks = tracks_for(s, target);
+            s.open_add_playlist(anchor, tracks);
+        }
+        ("add-new", target) => {
+            let tracks = tracks_for(s, target);
+            s.open_new_playlist(tracks);
+        }
+        (id, target) if id.starts_with("add:") => {
+            let pid = id["add:".len()..].to_string();
+            let tracks = tracks_for(s, target);
+            s.menu = None;
+            s.add_playlist = None;
+            s.add_tracks_to_playlist(&pid, tracks);
+        }
+        _ => {}
+    }
+}
+
+/// Opens the menu for `target` under the element keyed `anchor`.
+pub fn open(s: &mut Lyra, tx: &mut Tx, target: MenuTarget, anchor: String) {
+    if !rune::popup_menu_supported() {
+        s.menu = Some(OpenMenu { target, anchor });
+        return;
+    }
+    let mut menu = PopupMenu::new();
+    for line in lines(s, &target) {
+        menu = match line {
+            Line::Sep => menu.separator(),
+            Line::Item { id: "add", .. } => {
+                menu.submenu("Add to Playlist", add_submenu(s, &target))
+            }
+            Line::Item { id, title, enabled } => {
+                menu.item(PopupItem::new(id, title).enabled(enabled))
+            }
+        };
+    }
+    tx.popup_menu(menu, anchor, move |s: &mut Lyra, picked, tx| {
+        if let Some(id) = picked {
+            run(s, tx, &target, id);
+        }
+    });
+}
+
+fn share_url(s: &Lyra, target: &MenuTarget) -> Option<String> {
+    let storefront = s.settings.creds.storefront.as_str();
+    match target {
+        MenuTarget::Track { track, .. } => share::song_link(
+            storefront,
+            &track.id,
+            &track.title,
+            track.album_id.as_deref(),
+            &track.album,
+            track.is_music_video,
+        ),
+        MenuTarget::Album(id) => {
+            let title = s
+                .albums
+                .get(id)
+                .and_then(Load::ready)
+                .map(|album| album.title.as_str())
+                .unwrap_or("");
+            share::album_link(storefront, id, title)
+        }
+        MenuTarget::Playlist(id) => {
+            let title = s
+                .playlists
+                .get(id)
+                .and_then(Load::ready)
+                .map(|playlist| playlist.title.as_str())
+                .unwrap_or("");
+            share::playlist_link(storefront, id, title)
+        }
+        MenuTarget::Artist(id) => {
+            let name = s
+                .artists
+                .get(id)
+                .and_then(Load::ready)
+                .map(|artist| artist.name.as_str())
+                .unwrap_or("");
+            share::artist_link(storefront, id, name)
+        }
+        MenuTarget::Player => {
+            let track = s.now.as_ref()?;
+            share::song_link(
+                storefront,
+                &track.id,
+                &track.title,
+                track.album_id.as_deref(),
+                &track.album,
+                track.is_music_video,
+            )
+        }
+    }
+}
+
+/// The round "…" button. `key` must be unique in the window: the menu hangs from it.
+pub fn more_button(key: String, label: &str, size: f32, target: MenuTarget, t: Theme) -> El {
+    let anchor = key.clone();
+    el().key(key)
+        .size(size, size)
+        .radius(size / 2.0)
+        .center()
+        .hover(t.hover)
+        .press(t.press)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .on_press(move |s: &mut Lyra, tx: &mut Tx| {
+            open(s, tx, target.clone(), anchor.clone());
+        })
+        .child(ic(&icons::MORE, size * 0.55, t.text2))
+}
+
+/// The in-app menu, mounted at the window root so no page clips it.
+pub fn popover(s: &Lyra, m: &OpenMenu, t: Theme) -> El {
+    let mut list = col().key("menu-items").w(236.0).px(5.0).pt(5.0).pb(5.0);
+    for line in lines(s, &m.target) {
+        list = list.child(match line {
+            Line::Sep => el()
+                .w_full()
+                .pt(4.0)
+                .pb(4.0)
+                .px(10.0)
+                .child(el().w_full().h(t.hair).fill(t.sep)),
+            Line::Item { id, title, enabled } => {
+                let target = m.target.clone();
+                let mut r = row()
+                    .key(format!("menu-{id}"))
+                    .w_full()
+                    .h(26.0)
+                    .px(10.0)
+                    .radius(6.0)
+                    .center_y()
+                    .role("menuitem")
+                    .label(title.as_str())
+                    .focusable(enabled)
+                    .disabled(!enabled)
+                    .child({
+                        let label = text(title)
+                            .font(theme::BODY)
+                            .color(if enabled { t.text } else { t.text3 })
+                            .group_color(Color::WHITE)
+                            .truncate();
+                        if id == "add" { label.grow(1.0) } else { label }
+                    });
+                if id == "add" {
+                    r = r.child(
+                        text("›")
+                            .font(theme::BODY)
+                            .color(t.text3)
+                            .group_color(Color::WHITE),
+                    );
+                }
+                if enabled {
+                    r = r.hover_group().hover(t.accent).press(t.accent).on_press(
+                        move |s: &mut Lyra, tx: &mut Tx| {
+                            // "Add to Playlist" reads the anchor off the open menu.
+                            if id != "add" {
+                                s.menu = None;
+                            }
+                            run(s, tx, &target, id);
+                        },
+                    );
+                }
+                r
+            }
+        });
+    }
+    glass(list.key("menu").role("menu"), 10.0, Tint::Panel, t)
+        .anchored(m.anchor.clone(), Side::Bottom, Align::End, 4.0)
+        .modal(true, |s: &mut Lyra| s.menu = None)
+        .on_escape(|s: &mut Lyra, _| s.menu = None)
+}
+
+/// The grip that drags playlist row `i` into a new place (`row_h` tall rows).
+pub fn grip(pid: String, i: usize, row_h: f32, t: Theme) -> El {
+    el().key(format!("grip-{pid}-{i}"))
+        .size(22.0, 26.0)
+        .center()
+        .group_opacity(0.0, 1.0)
+        .role("button")
+        .label("Drag to reorder")
+        .child(ic(&icons::GRIP, 14.0, t.text3))
+        .on_drag(
+            move |s: &mut Lyra, d: &mut Drag, _: &mut Tx| match d.phase {
+                Phase::Down => {
+                    s.row_drag = Some(RowDrag {
+                        playlist: pid.clone(),
+                        from: i,
+                        to: i,
+                    });
+                }
+                Phase::Move => {
+                    let last = playlist_len(s, &pid).saturating_sub(1) as f32;
+                    if let Some(r) = &mut s.row_drag {
+                        r.to = (i as f32 + d.dy / row_h).round().clamp(0.0, last) as usize;
+                    }
+                }
+                Phase::Up => {
+                    if let Some(r) = s.row_drag.take()
+                        && !d.cancelled()
+                    {
+                        s.move_playlist_track(&r.playlist, r.from, r.to);
+                    }
+                }
+            },
+        )
+}
+
+fn add_submenu(s: &Lyra, target: &MenuTarget) -> PopupMenu {
+    let count = tracks_for(s, target).len();
+    let mut menu = PopupMenu::new().item(PopupItem::new(
+        "add-new",
+        crate::ui::add_playlist::new_playlist_label(count),
+    ));
+    let playlist_rows = crate::ui::add_playlist::rows(s);
+    if !playlist_rows.is_empty() {
+        menu = menu.separator();
+    }
+    for row in playlist_rows {
+        menu = menu.item(PopupItem::new(format!("add:{}", row.id), row.title).enabled(row.enabled));
+    }
+    menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(lines: &[Line]) -> Vec<&'static str> {
+        lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Item { id, .. } => Some(*id),
+                Line::Sep => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn song_menu_offers_queue_and_navigation() {
+        let s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        let track = Track {
+            id: "1".into(),
+            album_id: Some("a".into()),
+            ..Default::default()
+        };
+        let l = lines(
+            &s,
+            &MenuTarget::Track {
+                track: Box::new(track),
+                playlist: None,
+            },
+        );
+        assert_eq!(
+            ids(&l),
+            [
+                "next", "last", "fav", "station", "album", "add", "info", "add-lib", "share",
+            ]
+        );
+        assert!(titles(&l).contains(&"Add to Library".to_string()));
+        assert!(titles(&l).contains(&"Copy Link".to_string()));
+        assert!(!titles(&l).iter().any(|title| title.contains("Remove")));
+    }
+
+    #[test]
+    fn library_membership_hides_add_and_share_stays() {
+        let mut s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        let saved = Track {
+            id: "1".into(),
+            album_id: Some("a".into()),
+            in_library: true,
+            ..Default::default()
+        };
+        let saved_lines = lines(
+            &s,
+            &MenuTarget::Track {
+                track: Box::new(saved),
+                playlist: None,
+            },
+        );
+        assert_eq!(
+            ids(&saved_lines),
+            [
+                "next", "last", "fav", "station", "album", "add", "info", "share"
+            ]
+        );
+
+        s.albums.insert(
+            "a".into(),
+            Load::Ready(lyra_core::Album {
+                id: "a".into(),
+                title: "Midnight Arcade".into(),
+                in_library: true,
+                artist_id: Some("artist-1".into()),
+                ..Default::default()
+            }),
+        );
+        let album = lines(&s, &MenuTarget::Album("a".into()));
+        assert!(!ids(&album).contains(&"add-lib"));
+        assert!(ids(&album).contains(&"share"));
+        assert!(ids(&album).contains(&"artist"));
+        assert!(ids(&album).contains(&"station"));
+
+        s.playlists.insert(
+            "pl-1".into(),
+            Load::Ready(lyra_core::Playlist {
+                id: "pl-1".into(),
+                is_library: false,
+                ..Default::default()
+            }),
+        );
+        assert!(ids(&lines(&s, &MenuTarget::Playlist("pl-1".into()))).contains(&"add-lib"));
+        s.playlists.insert(
+            "p.mine".into(),
+            Load::Ready(lyra_core::Playlist {
+                id: "p.mine".into(),
+                is_library: true,
+                ..Default::default()
+            }),
+        );
+        let owned = lines(&s, &MenuTarget::Playlist("p.mine".into()));
+        assert!(!ids(&owned).contains(&"add-lib"));
+        assert!(ids(&owned).contains(&"share"));
+
+        let artist = lines(&s, &MenuTarget::Artist("artist-2".into()));
+        assert_eq!(ids(&artist), ["station", "share"]);
+        assert!(
+            !titles(&artist)
+                .iter()
+                .any(|title| title.contains("Library"))
+        );
+    }
+
+    #[test]
+    fn share_links_follow_the_open_resource() {
+        let mut s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        s.settings.creds.storefront = "gb".into();
+        s.albums.insert(
+            "144".into(),
+            Load::Ready(lyra_core::Album {
+                id: "144".into(),
+                title: "Midnight Arcade".into(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            share_url(&s, &MenuTarget::Album("144".into())).as_deref(),
+            Some("https://music.apple.com/gb/album/midnight-arcade/144")
+        );
+        let track = Track {
+            id: "9".into(),
+            title: "Signal".into(),
+            album: "Midnight Arcade".into(),
+            album_id: Some("144".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            share_url(
+                &s,
+                &MenuTarget::Track {
+                    track: Box::new(track),
+                    playlist: None,
+                }
+            )
+            .as_deref(),
+            Some("https://music.apple.com/gb/album/midnight-arcade/144?i=9")
+        );
+        s.artists.insert(
+            "159".into(),
+            Load::Ready(lyra_core::Artist {
+                id: "159".into(),
+                name: "Taylor Swift".into(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            share_url(&s, &MenuTarget::Artist("159".into())).as_deref(),
+            Some("https://music.apple.com/gb/artist/taylor-swift/159")
+        );
+    }
+
+    fn titles(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Item { title, .. } => Some(title.clone()),
+                Line::Sep => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn player_menu_offers_miniplayer_entry() {
+        let mut s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        assert_eq!(ids(&lines(&s, &MenuTarget::Player)), ["miniplayer"]);
+        s.now = Some(Track {
+            id: "1".into(),
+            album_id: Some("a".into()),
+            artist_id: Some("ar".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            ids(&lines(&s, &MenuTarget::Player)),
+            ["miniplayer", "now-playing", "fav", "album", "artist"]
+        );
+    }
+
+    #[test]
+    fn album_menu_offers_add_to_playlist() {
+        let mut s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        s.sync = true;
+        s.load_album("album-0");
+        let l = lines(&s, &MenuTarget::Album("album-0".into()));
+        assert!(ids(&l).contains(&"add"));
+        assert_eq!(
+            crate::ui::add_playlist::new_playlist_label(
+                tracks_for(&s, &MenuTarget::Album("album-0".into())).len()
+            ),
+            "Add to New Playlist…"
+        );
+    }
+}

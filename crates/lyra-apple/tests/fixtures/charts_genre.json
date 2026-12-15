@@ -1,0 +1,55 @@
+{
+  "results": {
+    "songs": [
+      {
+        "chart": "most-played",
+        "name": "Top Songs",
+        "orderId": "1",
+        "data": [
+          {
+            "id": "1499378615",
+            "type": "songs",
+            "attributes": {
+              "name": "Blinding Lights",
+              "artistName": "The Weeknd",
+              "albumName": "After Hours",
+              "durationInMillis": 200040
+            }
+          }
+        ]
+      }
+    ],
+    "albums": [
+      {
+        "chart": "most-played",
+        "name": "Top Albums",
+        "data": [
+          {
+            "id": "1499378108",
+            "type": "albums",
+            "attributes": {
+              "name": "After Hours",
+              "artistName": "The Weeknd"
+            }
+          }
+        ]
+      }
+    ],
+    "playlists": [
+      {
+        "chart": "most-played",
+        "name": "Top Playlists",
+        "data": [
+          {
+            "id": "pl.today",
+            "type": "playlists",
+            "attributes": {
+              "name": "Today's Hits",
+              "curatorName": "Apple Music"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

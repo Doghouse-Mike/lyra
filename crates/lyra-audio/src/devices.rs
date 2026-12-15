@@ -1,0 +1,615 @@
+//! Read-only listing of PipeWire sinks.
+
+use crate::{Error, Result};
+use pipewire as pw;
+use pw::{
+    device::{Device, DeviceListener},
+    loop_::Timeout,
+    metadata::{Metadata, MetadataListener},
+    node::{Node, NodeListener},
+    registry::GlobalObject,
+    spa::{
+        param::ParamType,
+        pod::{Pod, Value, ValueArray, deserialize::PodDeserializer},
+        utils::Id,
+    },
+    types::ObjectType,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What a sink plays through, for its icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    #[default]
+    Speaker,
+    Headphones,
+    /// HDMI or DisplayPort: a monitor or TV.
+    Display,
+    Usb,
+    Bluetooth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputDevice {
+    /// Pass this as [`crate::Output::target`].
+    pub node_name: String,
+    /// Short human-readable name: "Built-in Speaker", "HDMI / DisplayPort 1", a USB or
+    /// Bluetooth product name.
+    pub description: String,
+    /// The session manager's current default sink.
+    pub is_default: bool,
+    pub kind: DeviceKind,
+    /// False when the sound card reports nothing plugged into the sink's port, such as an
+    /// HDMI output with no display. A stream sent there never plays.
+    pub available: bool,
+}
+
+/// The node and card properties a sink's name, kind and availability come from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SinkProps {
+    node_name: String,
+    description: String,
+    nick: Option<String>,
+    /// The port, e.g. "Speaker" or "HDMI / DisplayPort 3 Output".
+    profile_description: Option<String>,
+    /// The card's registry id, and the sink's index among the card's routes' devices.
+    device_id: Option<u32>,
+    profile_device: Option<i32>,
+    bus: Option<String>,
+    api: Option<String>,
+    form_factor: Option<String>,
+}
+
+/// Card properties sinks inherit when their own node lacks them.
+#[derive(Clone, Debug, Default)]
+struct CardProps {
+    description: Option<String>,
+    bus: Option<String>,
+    api: Option<String>,
+    form_factor: Option<String>,
+}
+
+#[derive(Default)]
+struct Found {
+    /// By registry id, in announcement order. Filled from the registry, then from each
+    /// node's full info: the registry leaves out the port and bus.
+    sinks: RefCell<Vec<(u32, SinkProps)>>,
+    nodes: RefCell<Vec<(Node, NodeListener)>>,
+    cards: RefCell<HashMap<u32, CardProps>>,
+    /// (card id, route device index) of output ports reported unplugged.
+    unplugged: RefCell<HashSet<(u32, i32)>>,
+    devices: RefCell<Vec<(Device, DeviceListener)>>,
+    metadata: RefCell<Vec<(Metadata, MetadataListener)>>,
+    default_sink: RefCell<Option<String>>,
+    configured_sink: RefCell<Option<String>>,
+    synced: Cell<Option<i32>>,
+}
+
+/// Lists PipeWire `Audio/Sink` nodes, sorted by name. Connects to the PipeWire daemon of the
+/// current session and only reads the registry, the "default" metadata and the cards' routes;
+/// it never changes the graph. Blocks for one or two server round trips (normally a few
+/// milliseconds, at most 3 s).
+pub fn output_devices() -> Result<Vec<OutputDevice>> {
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
+    let registry = core.get_registry_rc()?;
+    let found = Rc::new(Found::default());
+
+    let weak = registry.downgrade();
+    let state = found.clone();
+    let _registry_listener = registry
+        .add_listener_local()
+        .global(move |global| on_global(global, &state, &weak))
+        .register();
+    let state = found.clone();
+    let _core_listener = core
+        .add_listener_local()
+        .done(move |id, seq| {
+            if id == pw::core::PW_ID_CORE {
+                state.synced.set(Some(seq.seq()));
+            }
+        })
+        .register();
+
+    // The first round trip delivers every global (and binds the sinks, cards and metadata);
+    // the second delivers the sinks' full properties, the cards' routes and the metadata.
+    let deadline = Instant::now() + TIMEOUT;
+    for _ in 0..2 {
+        let pending = core.sync(0)?.seq();
+        while found.synced.get() != Some(pending) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Output("PipeWire did not answer".into()));
+            }
+            if mainloop.loop_().iterate(Timeout::Finite(left)) < 0 {
+                return Err(Error::Output("PipeWire loop failed".into()));
+            }
+        }
+    }
+
+    let default = found
+        .default_sink
+        .borrow()
+        .clone()
+        .or_else(|| found.configured_sink.borrow().clone());
+    let cards = found.cards.borrow();
+    let unplugged = found.unplugged.borrow();
+    let sinks: Vec<SinkProps> = found
+        .sinks
+        .borrow()
+        .iter()
+        .map(|(_, s)| s.clone())
+        .collect();
+    let devices = describe(&sinks, &cards, &unplugged, default.as_deref());
+    drop((cards, unplugged));
+    // Drop proxies before the core they were created on.
+    found.nodes.borrow_mut().clear();
+    found.devices.borrow_mut().clear();
+    found.metadata.borrow_mut().clear();
+    Ok(devices)
+}
+
+fn on_global(
+    global: &GlobalObject<&pw::spa::utils::dict::DictRef>,
+    found: &Rc<Found>,
+    registry: &pw::registry::RegistryWeak,
+) {
+    let Some(props) = global.props else { return };
+    let get = |key: &str| {
+        props
+            .get(key)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    match global.type_ {
+        ObjectType::Node if props.get("media.class") == Some("Audio/Sink") => {
+            let Some(node_name) = get("node.name") else {
+                return;
+            };
+            let mut sink = SinkProps {
+                description: node_name.clone(),
+                node_name,
+                ..SinkProps::default()
+            };
+            fill_sink(&mut sink, props);
+            found.sinks.borrow_mut().push((global.id, sink));
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            let Ok(node) = registry.bind::<Node, _>(global) else {
+                return;
+            };
+            let id = global.id;
+            let state = Rc::downgrade(found);
+            let listener = node
+                .add_listener_local()
+                .info(move |info| {
+                    let (Some(state), Some(props)) = (state.upgrade(), info.props()) else {
+                        return;
+                    };
+                    if let Some((_, sink)) =
+                        state.sinks.borrow_mut().iter_mut().find(|(i, _)| *i == id)
+                    {
+                        fill_sink(sink, props);
+                    }
+                })
+                .register();
+            found.nodes.borrow_mut().push((node, listener));
+        }
+        ObjectType::Device if props.get("media.class") == Some("Audio/Device") => {
+            found.cards.borrow_mut().insert(
+                global.id,
+                CardProps {
+                    description: get("device.description"),
+                    bus: get("device.bus"),
+                    api: get("device.api"),
+                    form_factor: get("device.form-factor"),
+                },
+            );
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            let Ok(device) = registry.bind::<Device, _>(global) else {
+                return;
+            };
+            let card = global.id;
+            let state = Rc::downgrade(found);
+            let listener = device
+                .add_listener_local()
+                .param(move |_, kind, _, _, param| {
+                    if kind != ParamType::EnumRoute {
+                        return;
+                    }
+                    let (Some(state), Some(value)) = (state.upgrade(), param.and_then(pod_value))
+                    else {
+                        return;
+                    };
+                    state
+                        .unplugged
+                        .borrow_mut()
+                        .extend(unplugged_outputs(&value).into_iter().map(|d| (card, d)));
+                })
+                .register();
+            device.enum_params(0, Some(ParamType::EnumRoute), 0, u32::MAX);
+            found.devices.borrow_mut().push((device, listener));
+        }
+        ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            let Ok(metadata) = registry.bind::<Metadata, _>(global) else {
+                return;
+            };
+            let state = Rc::downgrade(found);
+            let listener = metadata
+                .add_listener_local()
+                .property(move |subject, key, _type, value| {
+                    if let Some(state) = state.upgrade()
+                        && subject == pw::core::PW_ID_CORE
+                    {
+                        let slot = match key {
+                            Some("default.audio.sink") => &state.default_sink,
+                            Some("default.configured.audio.sink") => &state.configured_sink,
+                            _ => return 0,
+                        };
+                        *slot.borrow_mut() = value.and_then(metadata_name);
+                    }
+                    0
+                })
+                .register();
+            found.metadata.borrow_mut().push((metadata, listener));
+        }
+        _ => {}
+    }
+}
+
+/// Overwrites `sink`'s fields with those `props` has (registry props first, full node info
+/// later).
+fn fill_sink(sink: &mut SinkProps, props: &pw::spa::utils::dict::DictRef) {
+    let get = |key: &str| {
+        props
+            .get(key)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(description) = get("node.description").or_else(|| get("node.nick")) {
+        sink.description = description;
+    }
+    let set = |slot: &mut Option<String>, key: &str| {
+        if let Some(v) = get(key) {
+            *slot = Some(v);
+        }
+    };
+    set(&mut sink.nick, "node.nick");
+    set(&mut sink.profile_description, "device.profile.description");
+    set(&mut sink.bus, "device.bus");
+    set(&mut sink.api, "device.api");
+    set(&mut sink.form_factor, "device.form-factor");
+    if let Some(id) = get("device.id").and_then(|v| v.parse().ok()) {
+        sink.device_id = Some(id);
+    }
+    if let Some(d) = get("card.profile.device").and_then(|v| v.parse().ok()) {
+        sink.profile_device = Some(d);
+    }
+}
+
+fn pod_value(pod: &Pod) -> Option<Value> {
+    PodDeserializer::deserialize_any_from(pod.as_bytes())
+        .ok()
+        .map(|(_, value)| value)
+}
+
+// spa/param/route.h and spa/param/param.h.
+const ROUTE_DIRECTION: u32 = 2;
+const ROUTE_DEVICE: u32 = 3;
+const ROUTE_AVAILABLE: u32 = 7;
+const ROUTE_DEVICES: u32 = 11;
+const DIRECTION_OUTPUT: u32 = 1;
+const AVAILABILITY_NO: u32 = 1;
+
+/// The route devices of an `EnumRoute` param that is an output port with nothing plugged in.
+fn unplugged_outputs(route: &Value) -> Vec<i32> {
+    let Value::Object(route) = route else {
+        return Vec::new();
+    };
+    let prop = |key| {
+        route
+            .properties
+            .iter()
+            .find(|p| p.key == key)
+            .map(|p| &p.value)
+    };
+    let output = matches!(prop(ROUTE_DIRECTION), Some(Value::Id(Id(DIRECTION_OUTPUT))));
+    let unplugged = matches!(prop(ROUTE_AVAILABLE), Some(Value::Id(Id(AVAILABILITY_NO))));
+    if !output || !unplugged {
+        return Vec::new();
+    }
+    match (prop(ROUTE_DEVICES), prop(ROUTE_DEVICE)) {
+        (Some(Value::ValueArray(ValueArray::Int(devices))), _) => devices.clone(),
+        (_, Some(Value::Int(device))) => vec![*device],
+        _ => Vec::new(),
+    }
+}
+
+/// Names, kinds and availability for every sink, sorted by name.
+fn describe(
+    sinks: &[SinkProps],
+    cards: &HashMap<u32, CardProps>,
+    unplugged: &HashSet<(u32, i32)>,
+    default: Option<&str>,
+) -> Vec<OutputDevice> {
+    let mut devices: Vec<OutputDevice> = sinks
+        .iter()
+        .map(|sink| {
+            let card = sink.device_id.and_then(|id| cards.get(&id));
+            let sink = with_card(sink, card);
+            OutputDevice {
+                node_name: sink.node_name.clone(),
+                description: friendly_name(&sink, card),
+                is_default: default == Some(sink.node_name.as_str()),
+                kind: kind(&sink),
+                available: match (sink.device_id, sink.profile_device) {
+                    (Some(card), Some(device)) => !unplugged.contains(&(card, device)),
+                    _ => true,
+                },
+            }
+        })
+        .collect();
+    // Two sinks that shorten to one name keep their full descriptions.
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for d in &devices {
+        *seen.entry(d.description.clone()).or_default() += 1;
+    }
+    for (d, sink) in devices.iter_mut().zip(sinks) {
+        if seen[&d.description] > 1 {
+            d.description = sink.description.clone();
+        }
+    }
+    devices.sort_by(|a, b| {
+        (a.description.to_lowercase(), &a.node_name)
+            .cmp(&(b.description.to_lowercase(), &b.node_name))
+    });
+    devices
+}
+
+/// The sink's properties, with the card's filling in what the node leaves out.
+fn with_card(sink: &SinkProps, card: Option<&CardProps>) -> SinkProps {
+    let mut sink = sink.clone();
+    if let Some(card) = card {
+        sink.bus = sink.bus.or_else(|| card.bus.clone());
+        sink.api = sink.api.or_else(|| card.api.clone());
+        sink.form_factor = sink.form_factor.or_else(|| card.form_factor.clone());
+    }
+    sink
+}
+
+fn lower(v: &Option<String>) -> String {
+    v.as_deref().unwrap_or_default().to_ascii_lowercase()
+}
+
+fn kind(sink: &SinkProps) -> DeviceKind {
+    let port = format!(
+        "{} {} {}",
+        lower(&sink.profile_description),
+        lower(&sink.nick),
+        sink.node_name.to_ascii_lowercase()
+    );
+    let form = lower(&sink.form_factor);
+    if lower(&sink.api) == "bluez5"
+        || lower(&sink.bus) == "bluetooth"
+        || sink.node_name.starts_with("bluez_")
+    {
+        DeviceKind::Bluetooth
+    } else if port.contains("hdmi") || port.contains("displayport") {
+        DeviceKind::Display
+    } else if matches!(form.as_str(), "headphone" | "headset")
+        || port.contains("headphone")
+        || port.contains("headset")
+    {
+        DeviceKind::Headphones
+    } else if lower(&sink.bus) == "usb" {
+        DeviceKind::Usb
+    } else {
+        DeviceKind::Speaker
+    }
+}
+
+/// A built-in card names its ports ("Speaker", "HDMI / DisplayPort 3"); anything else is
+/// named after the product, without the profile ("CrinEar Protocol Micro", not
+/// "… Analog Stereo").
+fn friendly_name(sink: &SinkProps, card: Option<&CardProps>) -> String {
+    let profile = sink
+        .profile_description
+        .as_deref()
+        .map(|p| p.strip_suffix(" Output").unwrap_or(p).trim())
+        .filter(|p| !p.is_empty());
+    if lower(&sink.bus) == "pci"
+        && let Some(port) = profile
+    {
+        return match port.to_ascii_lowercase().as_str() {
+            "speaker" | "speakers" => "Built-in Speaker".into(),
+            p if p.starts_with("analog") => "Built-in Output".into(),
+            _ => port.to_owned(),
+        };
+    }
+    if let Some(name) = card.and_then(|c| c.description.as_deref())
+        && !name.trim().is_empty()
+        && lower(&sink.bus) != "pci"
+    {
+        return name.trim().to_owned();
+    }
+    sink.profile_description
+        .as_deref()
+        .and_then(|p| sink.description.strip_suffix(p))
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&sink.description)
+        .to_owned()
+}
+
+/// Extracts `name` from the metadata's JSON value, e.g. `{ "name": "alsa_output.x" }`.
+pub(crate) fn metadata_name(json: &str) -> Option<String> {
+    let rest = &json[json.find("\"name\"")? + 6..];
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    let mut chars = rest.strip_prefix('"')?.chars();
+    let mut name = String::new();
+    loop {
+        match chars.next()? {
+            '"' => break,
+            '\\' => match chars.next()? {
+                'n' => name.push('\n'),
+                't' => name.push('\t'),
+                c => name.push(c),
+            },
+            c => name.push(c),
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw::spa::pod::{Object, Property, PropertyFlags};
+
+    #[test]
+    fn parses_default_metadata() {
+        assert_eq!(
+            metadata_name(r#"{ "name": "alsa_output.pci-0000_00_1f.3.analog-stereo" }"#).as_deref(),
+            Some("alsa_output.pci-0000_00_1f.3.analog-stereo")
+        );
+        assert_eq!(metadata_name(r#"{"name":"a\"b"}"#).as_deref(), Some("a\"b"));
+        assert_eq!(metadata_name(r#"{ "name": "" }"#), None);
+        assert_eq!(metadata_name("{}"), None);
+        assert_eq!(metadata_name(r#"{ "name": 3 }"#), None);
+    }
+
+    fn route(direction: u32, available: u32, devices: Vec<i32>) -> Value {
+        let prop = |key, value| Property {
+            key,
+            flags: PropertyFlags::empty(),
+            value,
+        };
+        Value::Object(Object {
+            type_: 0,
+            id: 0,
+            properties: vec![
+                prop(1, Value::Int(0)),
+                prop(ROUTE_DIRECTION, Value::Id(Id(direction))),
+                prop(ROUTE_AVAILABLE, Value::Id(Id(available))),
+                prop(ROUTE_DEVICES, Value::ValueArray(ValueArray::Int(devices))),
+            ],
+        })
+    }
+
+    #[test]
+    fn only_unplugged_output_routes_count() {
+        assert_eq!(unplugged_outputs(&route(1, 1, vec![0, 2])), [0, 2]);
+        // Plugged in, or unknown (built-in speakers report unknown).
+        assert!(unplugged_outputs(&route(1, 2, vec![3])).is_empty());
+        assert!(unplugged_outputs(&route(1, 0, vec![3])).is_empty());
+        // An unplugged microphone is not an output.
+        assert!(unplugged_outputs(&route(0, 1, vec![4])).is_empty());
+        assert!(unplugged_outputs(&Value::Int(3)).is_empty());
+    }
+
+    fn laptop(port: &str, nick: &str, profile_device: i32) -> SinkProps {
+        SinkProps {
+            node_name: format!("alsa_output.pci-0000_00_1f.3.HiFi__{nick}__sink"),
+            description: format!("Meteor Lake-P HD Audio Controller {port}"),
+            nick: Some(nick.into()),
+            profile_description: Some(port.into()),
+            device_id: Some(58),
+            profile_device: Some(profile_device),
+            bus: Some("pci".into()),
+            api: Some("alsa".into()),
+            form_factor: None,
+        }
+    }
+
+    #[test]
+    fn names_kinds_and_availability() {
+        let usb = SinkProps {
+            node_name: "alsa_output.usb-CrinEar_Protocol_Micro-00.analog-stereo".into(),
+            description: "CrinEar Protocol Micro Analog Stereo".into(),
+            profile_description: Some("Analog Stereo".into()),
+            device_id: Some(70),
+            profile_device: Some(0),
+            bus: Some("usb".into()),
+            ..SinkProps::default()
+        };
+        let buds = SinkProps {
+            node_name: "bluez_output.AA_BB.1".into(),
+            description: "Pixel Buds".into(),
+            api: Some("bluez5".into()),
+            form_factor: Some("headset".into()),
+            ..SinkProps::default()
+        };
+        let sinks = [
+            laptop("HDMI / DisplayPort 1 Output", "HDMI 1", 2),
+            laptop("Speaker", "Speaker", 3),
+            laptop("Headphones", "Headphones", 6),
+            usb.clone(),
+            buds,
+        ];
+        let cards = HashMap::from([(
+            70,
+            CardProps {
+                description: Some("CrinEar Protocol Micro".into()),
+                ..CardProps::default()
+            },
+        )]);
+        let unplugged = HashSet::from([(58, 2), (58, 6)]);
+        let devices = describe(&sinks, &cards, &unplugged, Some(&*sinks[1].node_name));
+        let summary: Vec<_> = devices
+            .iter()
+            .map(|d| (d.description.as_str(), d.kind, d.available, d.is_default))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Built-in Speaker", DeviceKind::Speaker, true, true),
+                ("CrinEar Protocol Micro", DeviceKind::Usb, true, false),
+                ("HDMI / DisplayPort 1", DeviceKind::Display, false, false),
+                ("Headphones", DeviceKind::Headphones, false, false),
+                ("Pixel Buds", DeviceKind::Bluetooth, true, false),
+            ]
+        );
+
+        // Without the card's description, the profile is cut from the node's.
+        let devices = describe(&[usb], &HashMap::new(), &HashSet::new(), None);
+        assert_eq!(devices[0].description, "CrinEar Protocol Micro");
+    }
+
+    #[test]
+    fn colliding_short_names_keep_their_full_descriptions() {
+        let a = SinkProps {
+            node_name: "a".into(),
+            description: "Card A Speaker".into(),
+            profile_description: Some("Speaker".into()),
+            bus: Some("pci".into()),
+            ..SinkProps::default()
+        };
+        let b = SinkProps {
+            node_name: "b".into(),
+            description: "Card B Speaker".into(),
+            ..a.clone()
+        };
+        let names: Vec<_> = describe(&[a, b], &HashMap::new(), &HashSet::new(), None)
+            .into_iter()
+            .map(|d| d.description)
+            .collect();
+        assert_eq!(names, ["Card A Speaker", "Card B Speaker"]);
+    }
+}

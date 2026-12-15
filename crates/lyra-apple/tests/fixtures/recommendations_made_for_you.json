@@ -1,0 +1,89 @@
+{
+  "data": [
+    {
+      "id": "rec-mfy",
+      "type": "personal-recommendation",
+      "attributes": {
+        "title": { "stringForDisplay": "Made for You" },
+        "resourceTypes": ["playlists"],
+        "isGroupRecommendation": true
+      },
+      "relationships": {
+        "contents": {
+          "data": [
+            {
+              "id": "pl.fav",
+              "type": "playlists",
+              "attributes": {
+                "name": "Favourites Mix",
+                "curatorName": "Apple Music"
+              }
+            },
+            {
+              "id": "pl.mine-in-group",
+              "type": "playlists",
+              "attributes": {
+                "name": "My Mix",
+                "curatorName": "Apple Music"
+              }
+            }
+          ]
+        },
+        "recommendations": {
+          "data": [
+            {
+              "id": "rec-mfy-child",
+              "type": "personal-recommendation",
+              "attributes": {
+                "title": { "stringForDisplay": "Mixes" }
+              },
+              "relationships": {
+                "contents": {
+                  "data": [
+                    {
+                      "id": "pl.getup",
+                      "type": "playlists",
+                      "attributes": {
+                        "name": "Get Up! Mix",
+                        "curatorName": "Apple Music"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rec-other",
+      "type": "personal-recommendation",
+      "attributes": {
+        "title": { "stringForDisplay": "Recently Played" }
+      },
+      "relationships": {
+        "contents": {
+          "data": [
+            {
+              "id": "pl.chill",
+              "type": "playlists",
+              "attributes": {
+                "name": "Chill Mix",
+                "curatorName": "Apple Music"
+              }
+            },
+            {
+              "id": "pl.heavy",
+              "type": "playlists",
+              "attributes": {
+                "name": "Heavy Rotation Weekly",
+                "curatorName": "Apple Music"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

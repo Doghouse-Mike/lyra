@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "id": "i.next",
+      "type": "library-songs",
+      "attributes": {
+        "name": "Digital Love",
+        "artistName": "Daft Punk",
+        "albumName": "Discovery",
+        "durationInMillis": 301000,
+        "playParams": {
+          "id": "i.next",
+          "kind": "song",
+          "isLibrary": true,
+          "catalogId": "1440857781"
+        }
+      }
+    }
+  ]
+}

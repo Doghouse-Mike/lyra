@@ -1,0 +1,43 @@
+{
+  "data": [
+    {
+      "id": "i.librarySong",
+      "type": "library-songs",
+      "attributes": {
+        "name": "Get Lucky",
+        "artistName": "Daft Punk",
+        "albumName": "Random Access Memories",
+        "durationInMillis": 248000,
+        "trackNumber": 8,
+        "discNumber": 1,
+        "playParams": {
+          "id": "i.librarySong",
+          "kind": "song",
+          "isLibrary": true,
+          "catalogId": "617154367"
+        },
+        "artwork": {
+          "url": "https://example.test/{w}x{h}bb.jpg",
+          "width": 1400,
+          "height": 1400,
+          "bgColor": "111111",
+          "textColor1": "ffffff",
+          "textColor2": "eeeeee"
+        },
+        "audioTraits": ["lossless", "atmos"]
+      }
+    },
+    {
+      "id": "i.other",
+      "type": "library-songs",
+      "attributes": {
+        "name": "Fallback",
+        "artistName": "Someone",
+        "playParams": {
+          "id": "999000111",
+          "kind": "song"
+        }
+      }
+    }
+  ]
+}

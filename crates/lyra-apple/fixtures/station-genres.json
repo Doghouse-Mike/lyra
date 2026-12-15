@@ -1,0 +1,64 @@
+{
+  "data": [
+    {
+      "id": "1149486336",
+      "type": "station-genres",
+      "href": "/v1/catalog/us/station-genres/1149486336",
+      "attributes": {
+        "name": "Pop"
+      },
+      "relationships": {
+        "stations": {
+          "href": "/v1/catalog/us/station-genres/1149486336/stations",
+          "data": [
+            {
+              "id": "ra.686227433",
+              "type": "stations",
+              "href": "/v1/catalog/us/stations/ra.686227433",
+              "attributes": {
+                "artwork": {
+                  "width": 4320,
+                  "height": 1080,
+                  "url": "https://is5-ssl.mzstatic.com/image/thumb/Features125/v4/e0/cd/18/e0cd1802-fca9-22a7-5b8f-899c9fa99380/pop.png/{w}x{h}sr.jpg",
+                  "bgColor": "d23676",
+                  "textColor1": "ffffff"
+                },
+                "mediaKind": "audio",
+                "editorialNotes": {
+                  "name": "Pop Station",
+                  "standard": "If it's hot, it's here.",
+                  "short": "Apple Music Pop",
+                  "tagline": "Apple Music Pop"
+                },
+                "playParams": {
+                  "id": "ra.686227433",
+                  "kind": "radioStation",
+                  "format": "tracks",
+                  "hasDrm": false
+                },
+                "url": "https://music.apple.com/us/station/pure-pop/ra.686227433",
+                "name": "Pop Station",
+                "isLive": false
+              }
+            },
+            {
+              "id": "ra.985480047",
+              "type": "stations",
+              "attributes": {
+                "name": "Hits Station",
+                "isLive": false,
+                "playParams": {
+                  "kind": "radioStation",
+                  "format": "tracks"
+                },
+                "editorialNotes": {
+                  "tagline": "The hottest tracks on the planet."
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

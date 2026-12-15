@@ -1,0 +1,89 @@
+{
+  "data": [
+    {
+      "id": "697194953",
+      "type": "albums",
+      "attributes": {
+        "name": "Discovery",
+        "artistName": "Daft Punk",
+        "releaseDate": "2001-03-12",
+        "genreNames": ["Dance", "Electronic"],
+        "copyright": "℗ 2001 Daft Life Limited",
+        "editorialNotes": {
+          "standard": "<b>100 Best</b> A record &amp; a <i>film</i>.",
+          "short": "short should not win"
+        },
+        "audioTraits": ["lossless", "hi-res-lossless"],
+        "artwork": {
+          "url": "https://example.test/art/{w}x{h}bb.{f}",
+          "width": 3000,
+          "height": 3000,
+          "bgColor": "1a1a2e",
+          "textColor1": "f72585",
+          "textColor2": "e0e0e0"
+        }
+      },
+      "relationships": {
+        "artists": {
+          "data": [
+            {
+              "id": "5468295",
+              "type": "artists",
+              "attributes": { "name": "Daft Punk" }
+            }
+          ]
+        },
+        "tracks": {
+          "data": [
+            {
+              "id": "697195462",
+              "type": "songs",
+              "attributes": {
+                "name": "One More Time",
+                "artistName": "Daft Punk",
+                "albumName": "Discovery",
+                "durationInMillis": 320357,
+                "trackNumber": 1,
+                "discNumber": 1,
+                "contentRating": "clean",
+                "audioTraits": ["lossless"],
+                "artwork": {
+                  "url": "https://example.test/art/{w}x{h}bb.{f}",
+                  "width": 3000,
+                  "height": 3000,
+                  "bgColor": "1a1a2e",
+                  "textColor1": "f72585",
+                  "textColor2": "e0e0e0"
+                }
+              }
+            },
+            {
+              "id": "111",
+              "type": "songs",
+              "attributes": {
+                "name": "Explicit Cut",
+                "artistName": "Daft Punk",
+                "durationInMillis": 1000,
+                "trackNumber": 2,
+                "discNumber": 1,
+                "contentRating": "explicit",
+                "audioTraits": ["lossy-stereo"]
+              }
+            },
+            {
+              "id": "222",
+              "type": "music-videos",
+              "attributes": {
+                "name": "One More Time (Video)",
+                "artistName": "Daft Punk",
+                "durationInMillis": 4000,
+                "trackNumber": 3,
+                "contentRating": "explicit"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

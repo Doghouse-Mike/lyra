@@ -1,0 +1,406 @@
+//! Audio quality, output device picker, equalizer, and Song "Get Info" sheet.
+
+use lyra_core::{EqualizerPreset, QualityPref, Track};
+
+use super::{Load, Lyra};
+
+/// State of the Song "Get Info" sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackInfoSheet {
+    pub track: Track,
+    pub loading: bool,
+    pub album_tracks: Option<usize>,
+    pub album_copyright: Option<String>,
+}
+
+fn is_legacy_alsa_virtual_id(id: &str) -> bool {
+    let lc = id.trim().to_ascii_lowercase();
+    matches!(lc.as_str(), "default" | "null" | "pipewire" | "pulse")
+        || lc.starts_with("sysdefault:")
+        || lc.starts_with("dmix:")
+        || lc.starts_with("dsnoop:")
+        || lc.starts_with("front:")
+        || lc.starts_with("surround")
+}
+
+impl Lyra {
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    pub fn set_quality(&mut self, q: QualityPref) {
+        if self.pref == q {
+            return;
+        }
+        self.pref = q;
+        self.save_soon();
+        // Reopen the session at the same spot in the new quality.
+        if self.now.is_some() && self.is_playing() {
+            let pos = self.progress.position_ms(self.clock) as u64;
+            self.start_current(pos);
+        }
+    }
+
+    // ── Audio output, equalizer & Get Info ──────────────────────────────────
+
+    /// Applies saved output device & equalizer state on launch.
+    pub(super) fn restore_audio_prefs(&mut self) {
+        let dev = self
+            .output_device
+            .clone()
+            .filter(|id| !is_legacy_alsa_virtual_id(id));
+        if self.output_device.is_some() && dev.is_none() {
+            self.output_device = None;
+            self.save_soon();
+        }
+        let eq = self.equalizer.clone();
+        let vol = (self.volume * 100.0).round() as u8;
+        self.spawn(
+            "restore audio",
+            move |be| {
+                let _ = be.playback.set_volume(vol);
+                if let Some(id) = dev.as_deref() {
+                    let _ = be.playback.set_output_device(id);
+                }
+                if eq.enabled {
+                    let _ = be.playback.set_equalizer(&eq);
+                }
+            },
+            |_, _| false,
+        );
+    }
+
+    pub fn toggle_output_picker(&mut self) {
+        self.output_picker_open = !self.output_picker_open;
+        if self.output_picker_open {
+            self.menu = None;
+            self.playlist_menu = None;
+            self.output_error = None;
+            self.refresh_output_devices();
+        }
+    }
+
+    pub fn close_output_picker(&mut self) {
+        self.output_picker_open = false;
+    }
+
+    pub fn refresh_output_devices(&mut self) {
+        if matches!(self.output_devices, Load::Loading) {
+            return;
+        }
+        if self.output_devices.is_idle() {
+            self.output_devices = Load::Loading;
+        }
+        self.spawn(
+            "output devices",
+            |be| be.playback.output_devices(),
+            |s, res| {
+                s.output_devices = Load::from(res);
+                true
+            },
+        );
+    }
+
+    /// Switches audio output live to `device_id` (`""` = system default).
+    pub fn select_output_device(&mut self, device_id: String) {
+        let saved_id = if device_id.is_empty() {
+            None
+        } else {
+            Some(device_id.clone())
+        };
+        self.output_device = saved_id;
+        self.output_error = None;
+        if let Load::Ready(devices) = &mut self.output_devices {
+            for d in devices.iter_mut() {
+                d.active = if device_id.is_empty() {
+                    d.system_default
+                } else {
+                    d.id == device_id
+                };
+            }
+        }
+        self.save_soon();
+        self.spawn(
+            "set output device",
+            move |be| {
+                let res = be.playback.set_output_device(&device_id);
+                let list = be.playback.output_devices().ok();
+                (res, list)
+            },
+            |s, (res, list)| {
+                match res {
+                    Ok(()) => {
+                        s.output_error = None;
+                        if let Some(devices) = list {
+                            s.output_devices = Load::Ready(devices);
+                        }
+                    }
+                    Err(e) => s.output_error = Some(e.to_string()),
+                }
+                true
+            },
+        );
+    }
+
+    pub fn open_equalizer(&mut self) {
+        self.output_picker_open = false;
+        self.menu = None;
+        self.playlist_menu = None;
+        self.info_sheet = None;
+        self.eq_preset_menu_open = false;
+        self.eq_open = true;
+    }
+
+    pub fn close_equalizer(&mut self) {
+        self.eq_open = false;
+        self.eq_preset_menu_open = false;
+    }
+
+    pub fn set_equalizer_enabled(&mut self, enabled: bool) {
+        if self.equalizer.enabled == enabled {
+            return;
+        }
+        self.equalizer.enabled = enabled;
+        self.commit_equalizer();
+    }
+
+    pub fn select_equalizer_preset(&mut self, preset: EqualizerPreset) {
+        self.equalizer.apply_preset(preset);
+        self.equalizer.enabled = true;
+        self.eq_preset_menu_open = false;
+        self.commit_equalizer();
+    }
+
+    pub fn set_equalizer_preamp_preview(&mut self, db: f32) {
+        self.equalizer.preamp = (db.clamp(-12.0, 12.0) * 2.0).round() / 2.0;
+    }
+
+    pub fn set_equalizer_band_preview(&mut self, band: usize, db: f32) {
+        if let Some(slot) = self.equalizer.bands.get_mut(band) {
+            *slot = (db.clamp(-12.0, 12.0) * 2.0).round() / 2.0;
+            self.equalizer.preset = EqualizerPreset::Custom;
+        }
+    }
+
+    pub fn reset_equalizer(&mut self) {
+        self.equalizer.preamp = 0.0;
+        self.equalizer.apply_preset(EqualizerPreset::Flat);
+        self.commit_equalizer();
+    }
+
+    pub fn commit_equalizer(&mut self) {
+        self.save_soon();
+        let eq = self.equalizer.clone();
+        self.spawn(
+            "set equalizer",
+            move |be| be.playback.set_equalizer(&eq),
+            |_, res| {
+                if let Err(e) = res {
+                    log::warn!("equalizer update failed: {e}");
+                }
+                false
+            },
+        );
+    }
+
+    /// Opens the Get Info sheet for `track`, immediately displaying everything Lyra already
+    /// holds and enriching composer/ISRC/release metadata from the catalog if missing.
+    pub fn open_track_info(&mut self, mut track: Track) {
+        self.menu = None;
+        self.playlist_menu = None;
+        self.output_picker_open = false;
+        self.eq_open = false;
+
+        let mut album_tracks = None;
+        let mut album_copyright = None;
+        if let Some(aid) = track.album_id.as_deref()
+            && let Some(album) = self.albums.get(aid).and_then(Load::ready)
+        {
+            if !album.tracks.is_empty() {
+                album_tracks = Some(album.tracks.len());
+            }
+            if track.genre.is_none() {
+                track.genre = album.genre.clone();
+            }
+            if track.release_date.is_none() {
+                track.release_date = album
+                    .release_date
+                    .clone()
+                    .or_else(|| album.release_year.map(|y| y.to_string()));
+            }
+            album_copyright = album.copyright.clone();
+        }
+        self.want_art(track.artwork.as_ref(), crate::art::SMALL);
+
+        let needs_enrich = !track.id.is_empty()
+            && (track.composer.is_none()
+                || track.isrc.is_none()
+                || track.genre.is_none()
+                || track.release_date.is_none());
+        let id = track.id.clone();
+        self.info_sheet = Some(TrackInfoSheet {
+            track,
+            loading: needs_enrich,
+            album_tracks,
+            album_copyright,
+        });
+
+        if needs_enrich {
+            self.spawn(
+                "track info",
+                move |be| (id.clone(), be.catalog.song(&id)),
+                |s, (id, res)| {
+                    let Some(sheet) = &mut s.info_sheet else {
+                        return false;
+                    };
+                    if sheet.track.id != id {
+                        return false;
+                    }
+                    sheet.loading = false;
+                    if let Ok(full) = res {
+                        if sheet.track.composer.is_none() {
+                            sheet.track.composer = full.composer;
+                        }
+                        if sheet.track.genre.is_none() {
+                            sheet.track.genre = full.genre;
+                        }
+                        if sheet.track.release_date.is_none() {
+                            sheet.track.release_date = full.release_date;
+                        }
+                        if sheet.track.isrc.is_none() {
+                            sheet.track.isrc = full.isrc;
+                        }
+                        if sheet.track.track_number.is_none() {
+                            sheet.track.track_number = full.track_number;
+                        }
+                        if sheet.track.disc_number.is_none() {
+                            sheet.track.disc_number = full.disc_number;
+                        }
+                    }
+                    true
+                },
+            );
+        }
+    }
+
+    pub fn close_track_info(&mut self) {
+        self.info_sheet = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lyra_core::{EqualizerPreset, Track};
+
+    use super::*;
+    use crate::app::Saved;
+    use crate::backend::Backend;
+
+    #[test]
+    fn sound_settings_persist_and_drive_mock_playback() {
+        let mut s = Lyra::new(Backend::mock(), Saved::default());
+        s.sync = true;
+
+        // Output device picker lists mock sinks and switches live.
+        s.toggle_output_picker();
+        assert!(s.output_picker_open);
+        let devices = s.output_devices.ready().expect("mock devices");
+        let active = |s: &Lyra| {
+            let devices = s.output_devices.ready().unwrap();
+            let on: Vec<_> = devices.iter().filter(|d| d.active).collect();
+            assert_eq!(on.len(), 1, "one active output");
+            on[0].id.clone()
+        };
+        let default = devices
+            .iter()
+            .find(|d| d.system_default)
+            .unwrap()
+            .id
+            .clone();
+        let target = devices
+            .iter()
+            .find(|d| !d.system_default)
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(active(&s), default);
+        s.select_output_device(target.clone());
+        assert_eq!(s.output_device.as_deref(), Some(target.as_str()));
+        assert_eq!(active(&s), target);
+        let live = s.be.playback.output_devices().unwrap();
+        assert!(live.iter().any(|d| d.id == target && d.active));
+
+        // Following the system default again ("") clears the pinned output ID.
+        s.select_output_device(String::new());
+        assert!(s.output_device.is_none());
+        assert_eq!(active(&s), default);
+
+        // Switch back to the pinned target so Saved round-trip below covers Some(...).
+        s.select_output_device(target.clone());
+        assert_eq!(s.output_device.as_deref(), Some(target.as_str()));
+
+        // Equalizer preset, band edit, reset and disable.
+        s.open_equalizer();
+        assert!(s.eq_open);
+        assert!(!s.output_picker_open);
+        s.select_equalizer_preset(EqualizerPreset::Jazz);
+        assert!(s.equalizer.enabled);
+        assert_eq!(s.equalizer.preset, EqualizerPreset::Jazz);
+        assert_eq!(s.equalizer.bands, EqualizerPreset::Jazz.bands());
+
+        s.set_equalizer_band_preview(0, 9.3);
+        assert_eq!(s.equalizer.preset, EqualizerPreset::Custom);
+        assert_eq!(s.equalizer.bands[0], 9.5);
+        s.set_equalizer_preamp_preview(18.0);
+        assert_eq!(s.equalizer.preamp, 12.0);
+        s.commit_equalizer();
+
+        // Round-trip Saved serialization.
+        let saved = Saved {
+            output_device: s.output_device.clone(),
+            equalizer: s.equalizer.clone(),
+            ..Saved::default()
+        };
+        let json = serde_json::to_string(&saved).unwrap();
+        let back: Saved = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.output_device, saved.output_device);
+        assert_eq!(back.equalizer, saved.equalizer);
+
+        s.reset_equalizer();
+        assert_eq!(s.equalizer.preset, EqualizerPreset::Flat);
+        assert_eq!(s.equalizer.preamp, 0.0);
+        assert_eq!(s.equalizer.bands, [0.0; 10]);
+
+        s.set_equalizer_enabled(false);
+        assert!(!s.equalizer.enabled);
+    }
+
+    #[test]
+    fn get_info_sheet_enriches_missing_metadata_from_catalog() {
+        let mut s = Lyra::new(Backend::mock(), Saved::default());
+        s.sync = true;
+        s.load_album("album-0");
+        let full = s.albums["album-0"].ready().unwrap().tracks[0].clone();
+        assert!(full.composer.is_some());
+        assert!(full.isrc.is_some());
+
+        // Start from a sparse track lacking composer & ISRC; open_track_info enriches it.
+        let sparse = Track {
+            composer: None,
+            isrc: None,
+            genre: None,
+            release_date: None,
+            ..full.clone()
+        };
+        s.open_track_info(sparse);
+        let sheet = s.info_sheet.as_ref().expect("info sheet open");
+        assert!(!sheet.loading);
+        assert_eq!(sheet.track.composer, full.composer);
+        assert_eq!(sheet.track.isrc, full.isrc);
+        assert_eq!(sheet.track.genre, full.genre);
+        assert_eq!(sheet.track.release_date, full.release_date);
+        assert_eq!(sheet.album_tracks, Some(10));
+        assert!(sheet.album_copyright.is_some());
+
+        s.close_track_info();
+        assert!(s.info_sheet.is_none());
+    }
+}

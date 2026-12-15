@@ -1,0 +1,2 @@
+POST https://amp-api.music.apple.com/v1/me/library/playlists/p.RB1AAkGsv74Zkl/tracks
+{"data":[{"id":"907242702","type":"songs"},{"id":"i.4Xk","type":"library-songs"}]}

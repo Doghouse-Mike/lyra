@@ -1,0 +1,3 @@
+# Treat prebuilt shared libraries as binary blobs.
+*.so binary
+*.png binary
