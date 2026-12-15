@@ -362,6 +362,11 @@ fn account_card(s: &Lyra, w: f32, t: Theme) -> El {
                     "Signed in · storefront {} · starting lossless…",
                     storefront.to_uppercase()
                 )
+            } else if s.native_sign_in_available() {
+                format!(
+                    "Signed in · storefront {} · Apple ID sign-in needed below to play",
+                    storefront.to_uppercase()
+                )
             } else {
                 format!("Signed in · storefront {}", storefront.to_uppercase())
             };
@@ -677,9 +682,10 @@ fn lossless_card(s: &Lyra, w: f32, t: Theme) -> El {
         Load::Ready(_) if s.drm_restoring() => {
             (t.amber, "Restoring your Apple ID session…".to_string())
         }
-        Load::Ready(l) if l.available => {
-            (t.amber, "Sign in to enable lossless playback".to_string())
-        }
+        Load::Ready(l) if l.available => (
+            t.amber,
+            "Sign in to enable playback and lossless audio".to_string(),
+        ),
         Load::Ready(l) => (t.text3, format!("Unavailable · {}", l.detail)),
         Load::Failed(e) => (t.red, e.clone()),
         _ => (t.text3, "Checking lossless status…".to_string()),
@@ -729,7 +735,7 @@ fn lossless_card(s: &Lyra, w: f32, t: Theme) -> El {
     }
     if matches!(s.settings.account, AccountUi::SignedIn { .. }) {
         // Library signed in on the web: the Apple ID sign-in still turns on lossless.
-        return c.child(sign_in_form(s, "Turn on lossless", None, w, t));
+        return c.child(sign_in_form(s, "Turn on playback & lossless", None, w, t));
     }
     if let DrmUi::Failed(e) = &s.settings.drm
         && matches!(s.settings.account, AccountUi::SignedOut)
