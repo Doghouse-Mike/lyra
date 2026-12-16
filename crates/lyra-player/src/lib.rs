@@ -8,6 +8,7 @@
 
 mod adapt;
 mod downloads;
+mod recent;
 
 use adapt::{Live, Renditions, Supervisor};
 pub use downloads::{download_store, media_cache};
@@ -22,6 +23,7 @@ use lyra_stream::{
     meter::Meter,
     stream::{AudioStream, Codec, Track as StreamTrack, Want, WeakCanceller},
 };
+use recent::Recent;
 use std::{
     collections::HashMap,
     sync::{
@@ -30,7 +32,7 @@ use std::{
         mpsc::{self, RecvTimeoutError},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// End the process without running the FairPlay libraries' exit handlers.
@@ -328,6 +330,7 @@ pub struct NativePlayback {
     seek_gen: AtomicU64,
     settings: Mutex<Settings>,
     resolved: Arc<Mutex<Prefetched>>,
+    recent: Arc<Mutex<Recent>>,
 }
 
 impl Default for NativePlayback {
@@ -372,6 +375,7 @@ impl NativePlayback {
                 ..Settings::default()
             }),
             resolved: Arc::default(),
+            recent: Arc::default(),
         }
     }
 
@@ -391,9 +395,12 @@ impl NativePlayback {
 
     /// A catalog lookup that can run off the caller's thread.
     fn resolver(&self) -> Resolver {
+        let creds = lock(&self.creds);
         Resolver {
             agent: self.agent.clone(),
-            creds: lock(&self.creds).clone(),
+            creds: creds.clone(),
+            generation: lock(&self.recent).generation,
+            recent: self.recent.clone(),
             account: self.account.clone(),
             resolved: self.resolved.clone(),
         }
@@ -455,6 +462,7 @@ impl NativePlayback {
         renditions: Renditions,
         start: Duration,
         stamp: OpenStamp,
+        replay: Option<Resolver>,
     ) -> Result<StreamQuality> {
         let duration = Duration::from_millis(renditions.track.duration_ms());
         let estimated = track_quality(&renditions.track);
@@ -508,49 +516,59 @@ impl NativePlayback {
                 });
             }
         };
-        let agent = self.agent.clone();
-        let decryptor = fairplay.decryptor();
-        // Every early return below drops this, ending the abandoned open's key warm-ups.
-        let mut cancel = Cancel {
-            keys: decryptor.canceller(),
-            download: None,
-        };
         let start_secs = start.as_secs_f64();
-        // The next track's opening, downloaded while the last one played.
-        let head = start
+        // A fresh resolution must never reuse the rejected prebuffer.
+        let mut head = start
             .is_zero()
             .then(|| adapt::take_head(&self.resolved, id, renditions.desired))
             .flatten();
-        // Warming the FairPlay track key enters libCoreFP.so, hence the FFI stack. A newer
-        // command abandons the wait; the worker then drops the stream when it returns.
-        let opened = off_thread(
-            "lyra-stream-open",
-            Some(lyra_fairplay::FFI_STACK_SIZE),
+        let replay_generation = replay.as_ref().map(|r| r.generation);
+        let attempt = |renditions: Renditions| {
+            let agent = self.agent.clone();
+            let decryptor = fairplay.decryptor();
+            // Dropping this cancels key warm-ups even on a rejected first attempt.
+            let cancel = Cancel {
+                keys: decryptor.canceller(),
+                download: None,
+            };
+            let head = head.take();
+            let opened = off_thread(
+                "lyra-stream-open",
+                Some(lyra_fairplay::FFI_STACK_SIZE),
+                superseded,
+                move |_| {
+                    let (want, track, renditions, head) = match head {
+                        Some(h) => (h.want, h.track, h.renditions, Some(h.download)),
+                        None => {
+                            let mut renditions = renditions;
+                            let (want, track) =
+                                renditions.pick_start(&agent, Meter::global().estimate());
+                            (want, track, renditions, None)
+                        }
+                    };
+                    AudioStream::open_with(&agent, &track, decryptor, start_secs, head)
+                        .map(|stream| (want, track, renditions, stream))
+                },
+            )?;
+            Some(match opened {
+                Ok(result) => result.map(|out| (out, cancel)),
+                Err(e) => Err(lyra_stream::Error::Io(std::io::Error::other(e))),
+            })
+        };
+        let opened = open_with_refresh(
+            id,
+            renditions,
+            replay,
             superseded,
-            move |_| {
-                let (want, track, renditions, head) = match head {
-                    Some(h) => (h.want, h.track, h.renditions, Some(h.download)),
-                    None => {
-                        let mut renditions = renditions;
-                        let (want, track) =
-                            renditions.pick_start(&agent, Meter::global().estimate());
-                        (want, track, renditions, None)
-                    }
-                };
-                let stream = AudioStream::open_with(&agent, &track, decryptor, start_secs, head);
-                (want, track, renditions, stream)
-            },
+            Resolver::lookup,
+            attempt,
         );
-        let (want, track, renditions, stream) = match opened {
+        let ((want, track, renditions, stream), mut cancel) = match opened {
             None => return Ok(estimated),
-            Some(Ok((want, track, renditions, Ok(stream)))) => (want, track, renditions, stream),
-            Some(Ok((.., Err(e)))) => {
-                self.clear_opening(stamp);
-                return Err(stream_err(e));
-            }
+            Some(Ok(opened)) => opened,
             Some(Err(e)) => {
                 self.clear_opening(stamp);
-                return Err(Error::Engine(e));
+                return Err(e);
             }
         };
         let quality = stream_quality(&track, &stream);
@@ -584,6 +602,11 @@ impl NativePlayback {
             drop(state);
             drop(self.retiring.done.wait_timeout(retiring, POLL));
         };
+        // A token change can happen while the cached stream or decoder is opening.
+        if replay_generation.is_some_and(|generation| lock(&self.recent).generation != generation) {
+            *state = PlaybackState::Idle;
+            return Err(Error::Unauthorized);
+        }
         let output = Output {
             target,
             ..self.output()
@@ -655,7 +678,7 @@ impl NativePlayback {
             }
         };
         drop(state);
-        self.open(&id, renditions, at, stamp).map(|_| ())
+        self.open(&id, renditions, at, stamp, None).map(|_| ())
     }
 }
 
@@ -665,18 +688,50 @@ struct Resolver {
     creds: Credentials,
     account: Arc<Mutex<Option<Arc<Account>>>>,
     resolved: Arc<Mutex<Prefetched>>,
+    recent: Arc<Mutex<Recent>>,
+    generation: u64,
 }
 
 impl Resolver {
-    /// A prefetched track, or catalog → HLS (and FairPlay's device HLS for Hi-Res). Once
-    /// `abandoned`, it stops waiting for a FairPlay session that is still starting.
-    fn resolve(&self, id: &str, want: Want, abandoned: &AtomicBool) -> Result<StreamTrack> {
+    fn recent(&self) -> Result<MutexGuard<'_, Recent>> {
+        let cache = lock(&self.recent);
+        if cache.generation != self.generation {
+            return Err(Error::Unauthorized);
+        }
+        Ok(cache)
+    }
+
+    /// Pinned tracks take precedence. Only a reused URL merits a fresh lookup on rejection.
+    fn resolve(
+        &self,
+        id: &str,
+        want: Want,
+        lookup: impl FnOnce() -> Result<StreamTrack>,
+    ) -> Result<(StreamTrack, bool)> {
         if let Some(track) = downloads::pinned_track(id)? {
-            return Ok(track);
+            return Ok((track, false));
         }
-        if let Some(track) = lock(&self.resolved).tracks.remove(&(id.to_owned(), want)) {
-            return Ok(track);
-        }
+        let key = (id.to_owned(), want);
+        let prefetched = {
+            let mut recent = self.recent()?;
+            let prefetched = lock(&self.resolved).tracks.remove(&key);
+            if prefetched.is_none()
+                && let Some(track) = recent.get(&key, SystemTime::now())
+            {
+                return Ok((track, true));
+            }
+            prefetched
+        };
+        let (track, cached) = match prefetched {
+            Some(t) if t.is_downloaded() => return Ok((t, false)),
+            Some(t) => (t, true),
+            None => (lookup()?, false),
+        };
+        self.recent()?.insert(key, &track, SystemTime::now());
+        Ok((track, cached))
+    }
+
+    fn lookup(&self, id: &str, want: Want, abandoned: &AtomicBool) -> Result<StreamTrack> {
         let (dev, mut_, storefront) = tokens(self.creds.clone(), &self.account)?;
         StreamTrack::resolve_with_device_hls(
             &self.agent,
@@ -694,6 +749,54 @@ impl Resolver {
         )
         .map_err(stream_err)
     }
+}
+
+/// Retry only a rejected cached URL, once, with a new catalog and playlist lookup.
+/// Keep the same transport stamp throughout so a newer play or seek always wins.
+fn open_with_refresh<T>(
+    id: &str,
+    renditions: Renditions,
+    replay: Option<Resolver>,
+    superseded: impl Fn() -> bool,
+    lookup: impl FnOnce(&Resolver, &str, Want, &AtomicBool) -> Result<StreamTrack> + Send + 'static,
+    mut open: impl FnMut(Renditions) -> Option<lyra_stream::Result<T>>,
+) -> Option<Result<T>> {
+    let desired = renditions.desired;
+    let want = renditions.want;
+    let (resolver, error) = match (replay, open(renditions)?) {
+        (Some(resolver), Err(e)) if e.is_url_rejected() => (resolver, e),
+        (_, result) => return Some(result.map_err(stream_err)),
+    };
+    log::debug!("refreshing rejected cached track {id} ({error})");
+    let key = (id.to_owned(), want);
+    if let Ok(mut cache) = resolver.recent() {
+        cache.remove(&key);
+    } else {
+        return Some(Err(Error::Unauthorized));
+    }
+    if superseded() {
+        return None;
+    }
+    let refreshed = off_thread("lyra-resolve", None, &superseded, move |abandoned| {
+        let track = lookup(&resolver, &key.0, want, abandoned)?;
+        drop(resolver.recent()?);
+        Ok((resolver, key, track))
+    })?;
+    let (resolver, key, track) = match refreshed.map_err(Error::Engine).and_then(|r| r) {
+        Ok(out) => out,
+        Err(e) => return Some(Err(e)),
+    };
+    if superseded() {
+        return None;
+    }
+    let fresh = Renditions::new(desired, want, track.clone());
+    let result = open(fresh)?.map_err(stream_err);
+    if result.is_ok()
+        && let Ok(mut cache) = resolver.recent()
+    {
+        cache.insert(key, &track, SystemTime::now());
+    }
+    Some(result)
 }
 
 fn discover_account(slot: &Mutex<Option<Arc<Account>>>) -> Option<Arc<Account>> {
@@ -913,7 +1016,7 @@ impl NativePlayback {
         track: &Track,
         quality: QualityPref,
         start_ms: u64,
-        resolve: impl Fn(&str, Want, &AtomicBool) -> Result<StreamTrack> + Send + 'static,
+        lookup: impl Fn(&Resolver, &str, Want, &AtomicBool) -> Result<StreamTrack> + Send + 'static,
     ) -> Result<StreamQuality> {
         let stamp = {
             let mut state = lock(&self.state);
@@ -937,40 +1040,48 @@ impl NativePlayback {
         };
         let want = want_for(quality);
         let id = track.id.clone();
+        let resolver = self.resolver();
         let resolved = off_thread(
             "lyra-resolve",
             None,
             || self.track_gen.load(Ordering::Acquire) != stamp.track,
-            move |abandoned| match resolve(&id, want, abandoned) {
-                Ok(t) => Ok((want, t)),
-                Err(e)
-                    if want != Want::Aac
-                        && !matches!(e, Error::Unauthorized)
-                        && !abandoned.load(Ordering::Acquire) =>
-                {
-                    log::info!("lossless unavailable for {id} ({e}); playing AAC");
-                    resolve(&id, Want::Aac, abandoned).map(|t| (Want::Aac, t))
-                }
-                Err(e) => Err(e),
+            move |abandoned| {
+                let resolve =
+                    |want| resolver.resolve(&id, want, || lookup(&resolver, &id, want, abandoned));
+                let (want, (track, cached)) = match resolve(want) {
+                    Ok(t) => (want, t),
+                    Err(e)
+                        if want != Want::Aac
+                            && !matches!(e, Error::Unauthorized)
+                            && !abandoned.load(Ordering::Acquire) =>
+                    {
+                        log::info!("lossless unavailable for {id} ({e}); playing AAC");
+                        (Want::Aac, resolve(Want::Aac)?)
+                    }
+                    Err(e) => return Err(e),
+                };
+                Ok((want, track, cached.then_some(resolver)))
             },
         );
-        let (want, resolved) = match resolved.map(|r| r.map_err(Error::Engine).and_then(|r| r)) {
-            None => return Ok(StreamQuality::default()),
-            Some(Ok(resolved)) => resolved,
-            Some(Err(e)) => {
-                let mut state = lock(&self.state);
-                if self.track_gen.load(Ordering::Acquire) == stamp.track {
-                    *state = PlaybackState::Idle;
+        let (want, resolved, replay) =
+            match resolved.map(|r| r.map_err(Error::Engine).and_then(|r| r)) {
+                None => return Ok(StreamQuality::default()),
+                Some(Ok(resolved)) => resolved,
+                Some(Err(e)) => {
+                    let mut state = lock(&self.state);
+                    if self.track_gen.load(Ordering::Acquire) == stamp.track {
+                        *state = PlaybackState::Idle;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
+            };
         let renditions = Renditions::new(want_for(quality), want, resolved);
         self.open(
             &track.id,
             renditions,
             Duration::from_millis(start_ms),
             stamp,
+            replay,
         )
     }
 
@@ -1064,8 +1175,10 @@ impl NativePlayback {
         Ok(())
     }
 
-    /// Drops the prefetched tracks and makes any prefetch still running discard its own.
+    /// Invalidate both caches and all lookups started under the previous credentials.
     fn forget_resolved(&self) {
+        let mut recent = lock(&self.recent);
+        recent.clear();
         let mut cache = lock(&self.resolved);
         cache.generation += 1;
         cache.tracks.clear();
@@ -1076,10 +1189,7 @@ impl NativePlayback {
 
 impl Playback for NativePlayback {
     fn play(&self, track: &Track, quality: QualityPref, start_ms: u64) -> Result<StreamQuality> {
-        let resolver = self.resolver();
-        self.play_resolving(track, quality, start_ms, move |id, want, abandoned| {
-            resolver.resolve(id, want, abandoned)
-        })
+        self.play_resolving(track, quality, start_ms, Resolver::lookup)
     }
 
     fn pause(&self) -> Result<()> {
@@ -1207,13 +1317,11 @@ impl Playback for NativePlayback {
     }
 
     fn set_credentials(&self, creds: &Credentials) -> Result<()> {
-        {
-            let mut current = lock(&self.creds);
-            if *current == *creds {
-                return Ok(());
-            }
-            *current = creds.clone();
+        let mut current = lock(&self.creds);
+        if *current == *creds {
+            return Ok(());
         }
+        *current = creds.clone();
         // Tracks resolved with other tokens or for another storefront must not come back.
         self.forget_resolved();
         Ok(())
@@ -1270,7 +1378,7 @@ mod tests {
         let p = playback.clone();
         // Opening past the end exercises the handoff without FairPlay or PipeWire.
         let result =
-            playback.play_resolving(&song(), QualityPref::High, 130_000, move |_, _, _| {
+            playback.play_resolving(&song(), QualityPref::High, 130_000, move |_, _, _, _| {
                 assert_eq!(p.status().unwrap().state, PlayerState::Loading);
                 p.pause().unwrap();
                 assert_eq!(p.status().unwrap().state, PlayerState::Paused);
@@ -1289,9 +1397,10 @@ mod tests {
     #[test]
     fn catalog_failure_clears_the_loading_state() {
         let playback = NativePlayback::with_account(None);
-        let result = playback.play_resolving(&Track::default(), QualityPref::High, 0, |_, _, _| {
-            Err(Error::Engine("catalog failed".into()))
-        });
+        let result =
+            playback.play_resolving(&Track::default(), QualityPref::High, 0, |_, _, _, _| {
+                Err(Error::Engine("catalog failed".into()))
+            });
         assert!(result.is_err());
         assert_eq!(playback.status().unwrap().state, PlayerState::Idle);
     }
@@ -1305,7 +1414,7 @@ mod tests {
             &song(),
             QualityPref::HiResLossless,
             130_000,
-            move |_, want, _| {
+            move |_, _, want, _| {
                 seen.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(want, Want::Alac { hi_res: true });
                 Err(Error::Unauthorized)
@@ -1324,7 +1433,7 @@ mod tests {
             &song(),
             QualityPref::HiResLossless,
             130_000,
-            move |_, want, _| {
+            move |_, _, want, _| {
                 seen.fetch_add(1, Ordering::SeqCst);
                 match want {
                     Want::Aac => Ok(resolved_track()),
@@ -1336,8 +1445,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    #[test]
-    fn signed_out_account_points_to_apple_id_sign_in() {
+    fn signed_out_playback() -> (NativePlayback, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "lyra-player-test-{}-{:?}",
             std::process::id(),
@@ -1352,13 +1460,15 @@ mod tests {
             base_dir: dir.clone(),
         });
         let playback = NativePlayback::with_account(Some(account));
-        let result =
-            playback.play_resolving(
-                &song(),
-                QualityPref::High,
-                0,
-                |_, _, _| Ok(resolved_track()),
-            );
+        (playback, dir)
+    }
+
+    #[test]
+    fn signed_out_account_points_to_apple_id_sign_in() {
+        let (playback, dir) = signed_out_playback();
+        let result = playback.play_resolving(&song(), QualityPref::High, 0, |_, _, _, _| {
+            Ok(resolved_track())
+        });
         let _ = std::fs::remove_dir_all(&dir);
         match result {
             Err(Error::Other(msg)) => {
@@ -1489,6 +1599,163 @@ mod tests {
     }
 
     #[test]
+    fn previous_and_repeat_reuse_both_prefetched_and_fresh_tracks() {
+        let playback = NativePlayback::with_account(None);
+        let tracks = queue(&["a", "b"]);
+        lock(&playback.resolved)
+            .tracks
+            .insert(("a".into(), Want::Aac), resolved_track());
+        // Open past the end to exercise the real resolve path without a device or account.
+        playback
+            .play(&tracks[0], QualityPref::High, 130_000)
+            .unwrap();
+        assert!(cached(&playback).is_empty());
+        playback
+            .play_resolving(&tracks[1], QualityPref::High, 130_000, |_, _, _, _| {
+                Ok(resolved_track())
+            })
+            .unwrap();
+        playback
+            .prefetch_with(&[], Want::Aac, |_, _| unreachable!())
+            .unwrap();
+        for i in [0, 0, 1] {
+            playback
+                .play_resolving(&tracks[i], QualityPref::High, 130_000, |_, _, _, _| {
+                    panic!("unexpected lookup")
+                })
+                .unwrap();
+        }
+        let resolver = playback.resolver();
+        let (_, cached) = resolver
+            .resolve("a", Want::Alac { hi_res: true }, || Ok(resolved_track()))
+            .unwrap();
+        assert!(!cached, "another quality needs its own lookup");
+    }
+
+    #[test]
+    fn recent_tracks_expire_before_the_first_url_and_never_extend_the_fallback_ttl() {
+        let mut recent = Recent::default();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let key = ("a".to_owned(), Want::Aac);
+        let mut track = resolved_track();
+        recent.insert(key.clone(), &track, now);
+        let at = |seconds| now + Duration::from_secs(seconds);
+        assert!(recent.get(&key, at(299)).is_some());
+        assert!(recent.get(&key, at(300)).is_none());
+        track.song.enhanced_hls = Some("https://cdn.test/master?Expires=3000".into());
+        track.media.file_url = "https://cdn.test/media?hdnea=exp=2000~hmac=hash".into();
+        track.aac = Some(lyra_stream::hls::AacVariant {
+            url: "https://cdn.test/alternate?exp=1500".into(),
+            bitrate_kbps: 256,
+        });
+        recent.insert(key.clone(), &track, now);
+        assert!(recent.get(&key, at(379)).is_some());
+        assert!(recent.get(&key, at(380)).is_none());
+        recent.insert(key.clone(), &track, at(400));
+        assert!(recent.get(&key, at(400)).is_none());
+    }
+
+    #[test]
+    fn recent_tracks_evict_the_least_recently_used_and_skip_pins() {
+        let mut recent = Recent::default();
+        let now = SystemTime::now();
+        let key = |i: usize| (i.to_string(), Want::Aac);
+        let mut track = resolved_track();
+        for i in 0..8 {
+            recent.insert(key(i), &track, now);
+        }
+        assert!(recent.get(&key(0), now).is_some());
+        recent.insert(key(8), &track, now);
+        assert!(recent.get(&key(0), now).is_some());
+        assert!(recent.get(&key(1), now).is_none());
+        track.media.file_url = "file:///pinned".into();
+        recent.insert(key(9), &track, now);
+        assert!(recent.get(&key(9), now).is_none());
+    }
+
+    #[test]
+    fn sign_out_and_token_changes_invalidate_recent_and_in_flight_tracks() {
+        let (playback, dir) = signed_out_playback();
+        let seed = || {
+            let resolver = playback.resolver();
+            let (_, cached) = resolver
+                .resolve("a", Want::Aac, || Ok(resolved_track()))
+                .unwrap();
+            assert!(!cached);
+            resolver
+        };
+        let old = seed();
+        playback.drm_sign_out().unwrap();
+        assert!(old.recent().is_err());
+        let old = seed();
+        let result = old.resolve("b", Want::Aac, || {
+            playback.set_credentials(&Credentials {
+                developer_token: "new".into(),
+                ..Credentials::default()
+            })?;
+            Ok(resolved_track())
+        });
+        assert!(matches!(result, Err(Error::Unauthorized)));
+        let new = seed();
+        assert!(
+            !new.resolve("b", Want::Aac, || Ok(resolved_track()))
+                .unwrap()
+                .1
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cached_url_rejections_refresh_once_and_evict_a_failed_retry() {
+        for status in [401, 403, 410, 500] {
+            let playback = NativePlayback::with_account(None);
+            let resolver = playback.resolver();
+            let want = Want::Alac { hi_res: true };
+            let (track, _) = resolver
+                .resolve("a", want, || Ok(resolved_track()))
+                .unwrap();
+            let mut attempts = 0;
+            let result = open_with_refresh(
+                "a",
+                Renditions::new(want, want, track),
+                Some(resolver),
+                || false,
+                move |resolver, id, quality, _| {
+                    assert_eq!((id, quality), ("a", want));
+                    assert!(
+                        resolver
+                            .recent()?
+                            .get(&(id.into(), quality), SystemTime::now())
+                            .is_none()
+                    );
+                    let mut fresh = resolved_track();
+                    fresh.media.file_url = "https://cdn.test/new".into();
+                    Ok(fresh)
+                },
+                |r| {
+                    attempts += 1;
+                    if attempts == 1 || status == 410 {
+                        Some(Err(lyra_stream::Error::Status(status)))
+                    } else {
+                        Some(Ok(r.track.media.file_url))
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(attempts, if status == 500 { 1 } else { 2 });
+            let cached = lock(&playback.recent).get(&("a".into(), want), SystemTime::now());
+            match status {
+                410 => assert!(result.is_err() && cached.is_none()),
+                500 => assert!(result.is_err() && cached.is_some()),
+                _ => {
+                    assert_eq!(result.unwrap(), "https://cdn.test/new");
+                    assert_eq!(cached.unwrap().media.file_url, "https://cdn.test/new");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn seeking_to_the_end_finishes_without_a_stream() {
         let playback = NativePlayback::with_account(None);
         lock(&playback.resolved).tracks.insert(
@@ -1554,7 +1821,7 @@ mod tests {
             let (release, release_rx) = std::sync::mpsc::channel::<()>();
             let alive = Arc::new(());
             let held = alive.clone();
-            let resolve = move |_: &str, _: Want, _: &AtomicBool| {
+            let resolve = move |_: &Resolver, _: &str, _: Want, _: &AtomicBool| {
                 let _held = &held;
                 let _ = started_tx.send(());
                 let _ = release_rx.recv();
@@ -1619,7 +1886,7 @@ mod tests {
         let p = playback.clone();
         // Starting past the end finishes without FairPlay or PipeWire.
         let newer = within(move || {
-            p.play_resolving(&song(), QualityPref::High, 130_000, |_, _, _| {
+            p.play_resolving(&song(), QualityPref::High, 130_000, |_, _, _, _| {
                 Ok(resolved_track())
             })
         });
