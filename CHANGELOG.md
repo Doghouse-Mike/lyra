@@ -7,6 +7,27 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- The play button on album, playlist and station cards plays the item instead of opening it. Albums and playlists you have not opened yet load first. Play and Shuffle in their context menus now work too.
+- Lyra pauses when the output it is playing on is unplugged, such as wired or Bluetooth headphones or a USB DAC, and shows which output was disconnected. Press play to continue from the same spot on the output that is available.
+- Each recent search has a button that removes it.
+- The README has a roadmap of planned features.
+
+### Changed
+- Songs start sooner. Lyra decrypts and decodes audio as it downloads instead of waiting for each whole fragment, and it loads the track license after the first seconds are buffered.
+- The next track starts downloading once the current one has 30 seconds buffered. Previous, repeat and replaying a recent song reuse the track lookup instead of asking Apple again.
+- Playback uses less CPU and memory. The decoder wakes 25 times a second instead of 500, Lyra buffers about a minute of audio ahead instead of up to 32 MiB, and it skips lyric updates while the lyrics are hidden.
+- With no output chosen in Settings, Lyra follows the system default output, including when it changes in the middle of a song.
+- Recent searches are saved when you open or play a result, not only when you press Enter.
+- Lyra has a new app icon.
+
+### Fixed
+- Lyra could play to two PipeWire outputs at once.
+- A slow PipeWire no longer delays the start of a song when an output is chosen in Settings.
+- The README no longer says that downloads play offline or that the app has an exclusive DAC mode.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
