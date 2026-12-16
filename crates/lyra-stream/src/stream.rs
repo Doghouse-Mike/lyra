@@ -316,6 +316,18 @@ const CHUNK: usize = 64 << 10;
 /// seconds never reach the 4 s PCM ring buffer.
 const MAX_READ_AHEAD: usize = 32 << 20;
 
+/// Keep about a minute of compressed audio ahead. A fixed 32 MiB budget
+/// otherwise buffers over 17 minutes at 256 kbps. Round up to the next
+/// allocation size and preserve the old ceiling for Hi-Res or unknown rates.
+fn playback_read_ahead(bits_per_sec: Option<f64>) -> usize {
+    let Some(rate) = bits_per_sec else {
+        return MAX_READ_AHEAD;
+    };
+    ((rate * 60.0 / 8.0) as usize)
+        .clamp(2 << 20, MAX_READ_AHEAD)
+        .next_power_of_two()
+}
+
 #[derive(Default)]
 struct Shared {
     buf: VecDeque<u8>,
@@ -324,8 +336,7 @@ struct Shared {
     end: Option<Option<String>>,
     progress: Option<Instant>,
     cancelled: bool,
-    /// Most bytes kept ahead of the reader: [`MAX_READ_AHEAD`], or less for a track
-    /// downloaded ahead of its turn until it starts.
+    /// Maximum unread bytes for the selected rendition or prefetched opening.
     read_ahead: usize,
 }
 
@@ -449,8 +460,12 @@ impl Download {
 
     /// Lets the download run [`MAX_READ_AHEAD`] ahead again.
     pub fn uncap(&self) {
+        self.set_read_ahead(MAX_READ_AHEAD);
+    }
+
+    fn set_read_ahead(&self, bytes: usize) {
         let (lock, ready) = &*self.shared;
-        guard(lock).read_ahead = MAX_READ_AHEAD;
+        guard(lock).read_ahead = bytes;
         ready.notify_all();
     }
 }
@@ -632,6 +647,7 @@ pub struct AudioStream<D: SampleDecryptor> {
     adam_id: String,
     decryptor: D,
     armed: Option<String>,
+    defer_warmup: bool,
     segment: usize,
     pending: Option<(fmp4::Fragment, usize)>,
     cut: Cut,
@@ -726,18 +742,29 @@ impl<D: SampleDecryptor> AudioStream<D> {
         let source = Source::media(&media)?;
         let adam_id = track.song.id.clone();
         let codec = track.codec();
+        let read_ahead = playback_read_ahead(track.bits_per_sec());
         let (mut segment, mut segment_start) = media.segment_for(start_secs);
+        // Opening a license and decrypting a packet use the same native lock.
+        // Give the decoder a head start on the shared key before the track
+        // license can hold that lock. Short openings and seeks warm immediately.
+        let defer_warmup = start_secs == 0.0
+            && media.durations.first().is_some_and(|&d| d >= 6.0)
+            && media
+                .key_for(0)
+                .is_some_and(|k| k.eq_ignore_ascii_case(hls::PREFETCH_KEY));
         let canceller;
         let (reader, init) = if segment == 0 {
             let download = match head {
                 Some(head) => {
-                    head.uncap();
+                    head.set_read_ahead(read_ahead);
                     head
                 }
-                None => Download::start_source(agent.clone(), source, 0, MAX_READ_AHEAD)?,
+                None => Download::start_source(agent.clone(), source, 0, read_ahead)?,
             };
             canceller = download.canceller();
-            warm_track_key(&decryptor, &media, &adam_id);
+            if !defer_warmup {
+                warm_track_key(&decryptor, &media, &adam_id);
+            }
             fmp4::Reader::new(download)?
         } else {
             let (init_at, init_len) = media
@@ -755,7 +782,7 @@ impl<D: SampleDecryptor> AudioStream<D> {
                 segment_start -= media.durations[segment];
             }
             let at = media.ranges[segment].0;
-            let download = Download::start_source(agent.clone(), source, at, MAX_READ_AHEAD)?;
+            let download = Download::start_source(agent.clone(), source, at, read_ahead)?;
             canceller = download.canceller();
             (fmp4::Reader::resume(download, init.clone(), at), init)
         };
@@ -793,6 +820,7 @@ impl<D: SampleDecryptor> AudioStream<D> {
             adam_id,
             decryptor,
             armed: None,
+            defer_warmup,
             segment,
             pending: None,
             cut,
@@ -837,34 +865,51 @@ impl<D: SampleDecryptor> AudioStream<D> {
                 }
                 self.pending = None;
             }
-            let Some(mut fragment) = self.reader.next_fragment()? else {
+            let Some((mut fragment, first)) = self.reader.next_batch()? else {
                 return Ok(None);
             };
+            if first {
+                if self.init.tenc.is_some() {
+                    self.select_key(fragment.sample_description_index)?;
+                }
+                self.segment += 1;
+            }
             self.decrypt(&mut fragment)?;
+            // Three seconds fit inside the four-second PCM ring. On a fast
+            // connection this is decoded long before the listener reaches it.
+            if self.defer_warmup
+                && self.cut.base.is_some_and(|base| {
+                    fragment.decode_time.saturating_sub(base) >= 3 * u64::from(self.init.timescale)
+                })
+            {
+                self.defer_warmup = false;
+                warm_track_key(&self.decryptor, &self.media, &self.adam_id);
+            }
             if let Some(index) = self.cut.first_packet(&fragment) {
                 self.pending = Some((fragment, index));
             }
-            self.segment += 1;
         }
     }
 
-    fn decrypt(&mut self, fragment: &mut fmp4::Fragment) -> Result<()> {
-        if self.init.tenc.is_none() {
-            return Ok(());
-        }
+    fn select_key(&mut self, description: u32) -> Result<()> {
         let key = self
             .media
-            .key_for_description(fragment.sample_description_index)
+            .key_for_description(description)
             .or_else(|| self.media.key_for(self.segment))
             .ok_or_else(|| Error::Playlist("no FairPlay key for this segment".into()))?
             .to_owned();
         if self.armed.as_deref() != Some(&key) {
             self.open_key(&key)?;
         }
+        Ok(())
+    }
+
+    fn decrypt(&mut self, fragment: &mut fmp4::Fragment) -> Result<()> {
         match cbcs::decrypt_fragment(&mut self.decryptor, &self.init, fragment) {
             Err(Error::StaleKey) => {
                 // A lease refresh freed the context; the library opens a fresh one.
                 log::info!("FairPlay key refreshed during playback");
+                let key = self.armed.take().ok_or(Error::StaleKey)?;
                 self.open_key(&key)?;
                 cbcs::decrypt_fragment(&mut self.decryptor, &self.init, fragment)
             }
@@ -959,6 +1004,14 @@ mod tests {
             request.push(byte[0]);
         }
         String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    #[test]
+    fn playback_read_ahead_scales_with_the_rendition() {
+        assert_eq!(playback_read_ahead(Some(256_000.0)), 2 << 20);
+        assert_eq!(playback_read_ahead(Some(1_000_000.0)), 8 << 20);
+        assert_eq!(playback_read_ahead(Some(6_000_000.0)), MAX_READ_AHEAD);
+        assert_eq!(playback_read_ahead(None), MAX_READ_AHEAD);
     }
 
     #[test]

@@ -138,31 +138,27 @@ impl Lyra {
         };
         self.progress
             .sync(start_ms as f64, track.duration_ms as f64, false, self.clock);
-        self.want_art(track.artwork.as_ref(), crate::art::LARGE);
-        self.load_lyrics(&track.id);
         self.lyric_line = None;
         self.lyric_glide = None;
         self.lyric_hand.clear();
         self.lyric_was_held = false;
         self.lyric_scroll_pending = true;
         self.now = Some(track.clone());
-        self.maybe_notify_track(&track);
-        self.sync_mpris();
         let pref = self.pref;
-        let upcoming = self.queue.upcoming(2);
+        let playing = track.clone();
         let volume = (self.volume * 100.0).round() as u8;
         self.spawn(
             "play",
             move |be| {
                 let _ = be.playback.set_volume(volume);
-                let r = be.playback.play(&track, pref, start_ms);
-                if r.is_ok() && !upcoming.is_empty() {
-                    let _ = be.playback.prefetch(&upcoming, pref);
-                }
-                r
+                be.playback.play(&playing, pref, start_ms)
             },
             move |s, r| s.finish_play(seq, start_ms, r),
         );
+        self.want_art(track.artwork.as_ref(), crate::art::LARGE);
+        self.load_lyrics(&track.id);
+        self.maybe_notify_track(&track);
+        self.sync_mpris();
         self.refill_recommendations();
     }
 
@@ -180,6 +176,8 @@ impl Lyra {
         }
         match result {
             Ok(q) => {
+                // Only the current play may prefetch, using the queue as it is now.
+                self.prefetch();
                 self.quality = Some(q);
                 let d = self.status.duration.as_millis() as f64;
                 let pos = self.progress.position_ms(self.clock);
@@ -509,7 +507,7 @@ impl Lyra {
         );
     }
 
-    /// 4 Hz transport poll, from `AppSpec::poll`.
+    /// Periodic drift checks, plus an immediate status check on output drain.
     pub fn tick(&mut self, t: f64, tx: &mut Tx) -> bool {
         self.clock = t;
         let mut changed = self.follow_current_row(tx);
@@ -533,7 +531,13 @@ impl Lyra {
             }
         }
         if self.now.is_some() {
-            if !self.sync && !self.status_in_flight && t - self.last_status >= 0.25 {
+            let interval = match self.status.state {
+                PlayerState::Loading => 0.25,
+                PlayerState::Playing if !self.be.mock => 0.5,
+                PlayerState::Playing => 0.25,
+                _ => 1.0,
+            };
+            if !self.sync && !self.status_in_flight && t - self.last_status >= interval {
                 self.last_status = t;
                 self.status_in_flight = true;
                 let seq = self.play_seq;
@@ -544,6 +548,17 @@ impl Lyra {
                 );
             }
             self.progress.tick_text(t);
+            if !self.lyrics_on_screen() {
+                // Hidden line changes need no view commits. Recompute from the
+                // current playhead when the lyrics panel opens again.
+                self.lyric_line = None;
+                self.lyric_glide = None;
+                self.lyric_fill_ms = None;
+                if self.is_playing() {
+                    tx.wake_after(Duration::from_millis(250));
+                }
+                return changed;
+            }
             let pos = self.progress.position_ms(t);
             let line = self.lyric_index(pos);
             if line != self.lyric_line {
