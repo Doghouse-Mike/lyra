@@ -61,6 +61,16 @@ impl From<ureq::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    /// The CDN rejected a signed URL. The download worker reports its status
+    /// through the MP4 reader's io::Read boundary, while seeks fetch init directly.
+    pub fn is_url_rejected(&self) -> bool {
+        let error = match self {
+            Self::Io(e) => e.get_ref().and_then(|e| e.downcast_ref::<Self>()),
+            e => Some(e),
+        };
+        matches!(error, Some(Self::Status(401 | 403 | 410)))
+    }
+
     /// A dropped or stalled connection, or a server hiccup: worth asking again.
     fn is_transient(&self) -> bool {
         matches!(self, Error::Http(_) | Error::Io(_))
