@@ -151,6 +151,17 @@ change. To suggest a feature, or to ask for one of these sooner, open a
 - [ ] Discord Rich Presence, which shows the song you're playing on your Discord profile.
 - [ ] Scrobbling to more services. Last.fm scrobbling already works.
 
+### Library and playlists
+
+- [ ] Smart playlists that fill themselves from rules you set, such as genre, artist
+  or date added.
+- [ ] A duplicate finder that shows repeated songs in a playlist or the library and lets
+  you remove them.
+- [ ] A dot next to songs you added but haven't played yet.
+- [ ] A marker for an album's popular songs, as in Apple Music.
+- [ ] Sorting and filtering inside a playlist, and a choice of list or grid on the
+  Playlists page.
+
 ### Offline and platforms
 
 - [ ] Playing downloads with no network connection at all.
