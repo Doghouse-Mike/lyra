@@ -16,6 +16,7 @@ use spa::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     io::Cursor,
     rc::Rc,
     sync::{
@@ -62,7 +63,15 @@ fn latency_frames(rate: u32) -> u32 {
     }
 }
 
-pub(super) fn play(mut decoder: Decoder, output: Output, controls: &Controls) -> Result<()> {
+pub(super) fn play(mut decoder: Decoder, mut output: Output, controls: &Controls) -> Result<()> {
+    // Resolve the default once per playback, including across rate changes.
+    // Use the same no-move, no-fallback policy as an explicit selection.
+    if output.target.is_none() {
+        output.target = crate::output_devices()?
+            .into_iter()
+            .find(|device| device.is_default && device.available)
+            .map(|device| device.node_name);
+    }
     // Samples of a new rate that arrived with the switch to it (see `Fed::Rate`).
     let mut carry = Vec::new();
     let mut first = true;
@@ -288,6 +297,71 @@ impl Drop for DisconnectGuard<'_, '_> {
     }
 }
 
+/// Direct playback destinations only. Recording clients and monitor taps
+/// are not sinks, and both stereo links normally share a single sink.
+#[derive(Default)]
+struct Routes {
+    target: Option<String>,
+    sinks: HashMap<u32, bool>,
+    unlinking: HashSet<u32>,
+    links: HashMap<u32, (u32, u32)>,
+}
+
+impl Routes {
+    fn add(&mut self, global: &GlobalObject<&spa::utils::dict::DictRef>) {
+        let Some(props) = global.props else { return };
+        match global.type_ {
+            ObjectType::Node if props.get("media.class") == Some("Audio/Sink") => {
+                let selected = self.target.as_deref().is_some_and(|target| {
+                    props.get("node.name") == Some(target)
+                        || props.get("object.serial") == Some(target)
+                });
+                self.sinks.insert(global.id, selected);
+            }
+            ObjectType::Link => {
+                let node = |key| props.get(key).and_then(|v| v.parse::<u32>().ok());
+                if let (Some(from), Some(to)) = (node("link.output.node"), node("link.input.node"))
+                {
+                    self.links.insert(global.id, (from, to));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove(&mut self, id: u32) {
+        self.sinks.remove(&id);
+        self.links.remove(&id);
+        self.unlinking.remove(&id);
+    }
+
+    // Only touch links sourced by this stream. Wait for the chosen sink
+    // before pruning duplicates so a filter or unknown default is left alone.
+    fn reconcile(&mut self, stream: u32, registry: &pw::registry::Registry) -> Result<bool> {
+        if self
+            .links
+            .values()
+            .any(|&(from, to)| from == stream && self.sinks.get(&to) == Some(&true))
+        {
+            for (&link, &(from, to)) in &self.links {
+                if from == stream
+                    && self.sinks.get(&to) == Some(&false)
+                    && self.unlinking.insert(link)
+                {
+                    log::warn!(
+                        "removing extra PipeWire link {link} from Lyra {stream} to sink {to}"
+                    );
+                    registry
+                        .destroy_global(link)
+                        .into_result()
+                        .map_err(|e| Error::Output(format!("cannot unlink extra output: {e}")))?;
+                }
+            }
+        }
+        Ok(self.unlinking.is_empty())
+    }
+}
+
 fn render(
     rate: u32,
     output: Output,
@@ -321,7 +395,7 @@ fn render(
     if strict_rate {
         props.insert("resample.disable", "true");
     }
-    if let Some(target) = output.target {
+    if let Some(target) = output.target.as_deref() {
         if target.is_empty() || target.contains('\0') {
             return Err(Error::Output("invalid target".into()));
         }
@@ -467,9 +541,17 @@ fn render(
     let registry = ctrl_core.get_registry_rc()?;
     let nodes: Rc<RefCell<Vec<GlobalObject<PropertiesBox>>>> = Rc::default();
     let found = nodes.clone();
+    let routes = Rc::new(RefCell::new(Routes {
+        target: output.target,
+        ..Routes::default()
+    }));
+    let added = routes.clone();
+    let removed = routes.clone();
     let _registry_listener = registry
         .add_listener_local()
+        .global_remove(move |id| removed.borrow_mut().remove(id))
         .global(move |global| {
+            added.borrow_mut().add(global);
             if global.type_ == ObjectType::Node
                 && global.props.and_then(|p| p.get("node.name")) == Some(NODE_NAME)
             {
@@ -510,11 +592,12 @@ fn render(
         if controls.stopped.load(Ordering::Acquire) {
             return Ok(());
         }
-        if node.is_none() {
-            let id = stream.node_id();
-            if let Some(global) = nodes.borrow().iter().find(|g| g.id == id) {
-                node = Some(registry.bind::<Node, _>(global)?);
-            }
+        let id = stream.node_id();
+        let routed = routes.borrow_mut().reconcile(id, &registry)?;
+        if node.is_none()
+            && let Some(global) = nodes.borrow().iter().find(|g| g.id == id)
+        {
+            node = Some(registry.bind::<Node, _>(global)?);
         }
         if let Some(node) = &node {
             let want = controls.volume();
@@ -540,7 +623,9 @@ fn render(
         let play = ready && !controls.paused.load(Ordering::Acquire);
         if !draining {
             if play {
-                shared.hold.store(false, Ordering::Release);
+                // Keep the decoder and stream alive, withholding samples only
+                // until PipeWire acknowledges the duplicate link removal.
+                shared.hold.store(!routed, Ordering::Release);
                 if !active {
                     stream.set_active(true)?;
                     active = true;

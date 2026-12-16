@@ -21,7 +21,7 @@ def process(*args, **kwargs):
         time.sleep(0.4)
         if child.poll() is not None:
             raise RuntimeError(f"{args[0]} exited before setup completed")
-        yield
+        yield child
     finally:
         child.terminate()
         try:
@@ -151,6 +151,33 @@ def check_controls(controls, root):
     print(f"equalizer: bypass exact, live +6 dB band measured {gain:+.2f} dB")
 
 
+def check_dual_output(binary, root):
+    """Extra links must disappear while the original stream finishes normally."""
+    path = root / "silence.wav"
+    write_wav(path, 48000, [(0, 0)] * 96000)
+    for args in [(), ("--target", "lyra.test")]:
+        with process(binary, *args, path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     text=True) as player:
+            for ch in ("FL", "FR"):
+                subprocess.run(["pw-link", f"lyra.audio:output_{ch}", f"lyra.speaker:playback_{ch}"],
+                               check=True, timeout=3)
+            deadline = time.monotonic() + 1
+            while True:
+                links = subprocess.check_output(["pw-link", "-l"], text=True, timeout=3)
+                if "lyra.speaker:playback_" not in links and all(
+                    f"lyra.audio:output_{ch}\n  |-> lyra.test:playback_{ch}" in links
+                    for ch in ("FL", "FR")
+                ):
+                    break
+                if player.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"expected only the original stereo route: {links}")
+                time.sleep(0.02)
+            out, error = player.communicate(timeout=4)
+            if player.returncode or "96000 frames submitted" not in out:
+                raise RuntimeError(f"playback interrupted: {out} {error}")
+            print(f"{args or 'default'}: extra links removed, all 96000 frames submitted")
+
+
 def check_fixed_rate(binary, temp_parent):
     """On a 48 kHz-only graph (like laptop speakers), default playback resamples and
     succeeds while --strict-rate refuses the rate mismatch."""
@@ -201,7 +228,14 @@ context.properties = { default.clock.allowed-rates = [ 44100 48000 96000 192000 
 context.objects = [
   { factory = adapter args = {
     factory.name = support.null-audio-sink
+    node.name = lyra.speaker
+    media.class = Audio/Sink
+    audio.position = [ FL FR ]
+  } }
+  { factory = adapter args = {
+    factory.name = support.null-audio-sink
     node.name = lyra.test
+    priority.session = 2000
     media.class = Audio/Sink
     audio.position = [ FL FR ]
   } }
@@ -212,6 +246,7 @@ context.objects = [
             for hz, depth in [(44100, 16), (192000, 24)]:
                 check(sys.argv[1], root, hz, depth)
                 time.sleep(0.5)
+            check_dual_output(sys.argv[1], root)
             if len(sys.argv) > 2:
                 check_controls(sys.argv[2], root)
         check_fixed_rate(sys.argv[1], root)
