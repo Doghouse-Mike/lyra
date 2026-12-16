@@ -3,6 +3,7 @@
 Usage: monitor.py LYRA_AUDIO [CONTROLS_EXAMPLE]
 """
 import itertools
+import json
 import math
 import os
 from pathlib import Path
@@ -178,6 +179,71 @@ def check_dual_output(binary, root):
             print(f"{args or 'default'}: extra links removed, all 96000 frames submitted")
 
 
+def node(name):
+    objects = json.loads(subprocess.check_output(["pw-dump"], timeout=3))
+    return next(o for o in objects if o["type"] == "PipeWire:Interface:Node"
+                and o["info"]["props"].get("node.name") == name)
+
+
+def set_default(name):
+    subprocess.run(["wpctl", "set-default", str(node(name)["id"])], check=True, timeout=3)
+
+
+def stereo_route(name):
+    deadline = time.monotonic() + 1
+    while True:
+        links = subprocess.check_output(["pw-link", "-l"], text=True, timeout=3)
+        if links.count("|-> ") == 2 and all(
+            f"lyra.audio:output_{ch}\n  |-> {name}:playback_{ch}" in links
+            for ch in ("FL", "FR")
+        ):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"expected a stereo route to {name}: {links}")
+        time.sleep(0.02)
+
+
+def check_move(binary, root):
+    path = root / "move.wav"
+    write_wav(path, 48000, [(123456, -123456)] * 96000)
+    for args in [(), ("--target", "lyra.test")]:
+        with process(binary, *args, path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     text=True) as player:
+            stereo_route("lyra.test")
+            props = node("lyra.audio")["info"]["props"]
+            if not args and any(k in props for k in
+                                ("target.object", "node.dont-move", "node.dont-fallback")):
+                raise RuntimeError(f"default stream was pinned: {props}")
+            set_default("lyra.speaker")
+            time.sleep(0.2)
+            stereo_route("lyra.test" if args else "lyra.speaker")
+            if node("lyra.audio")["info"]["props"]["object.serial"] != props["object.serial"]:
+                raise RuntimeError("stream restarted during the move")
+            out, error = player.communicate(timeout=4)
+            if player.returncode or "96000 frames submitted" not in out:
+                raise RuntimeError(f"playback interrupted: {out} {error}")
+            result = "stayed pinned" if args else "followed the new default"
+            print(f"{args or 'default'}: {result}, one stereo route, all 96000 frames submitted")
+        set_default("lyra.test")
+
+
+def check_no_default(binary, root):
+    path = root / "no-default.wav"
+    write_wav(path, 48000, [(123456, -123456)] * 48000)
+    subprocess.run(["pw-metadata", "-d", "0", "default.audio.sink"], check=True,
+                   timeout=3, capture_output=True)
+    with process(binary, path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                 text=True) as player:
+        metadata = subprocess.check_output(["pw-metadata"], text=True, timeout=3)
+        if "default.audio.sink" in metadata:
+            raise RuntimeError(f"default unexpectedly restored: {metadata}")
+        stereo_route("lyra.test")
+        out, error = player.communicate(timeout=4)
+        if player.returncode or "48000 frames submitted" not in out:
+            raise RuntimeError(f"no default: {out} {error}")
+        print("missing default metadata: all 48000 frames submitted")
+
+
 def check_fixed_rate(binary, temp_parent):
     """On a 48 kHz-only graph (like laptop speakers), default playback resamples and
     succeeds while --strict-rate refuses the rate mismatch."""
@@ -247,6 +313,8 @@ context.objects = [
                 check(sys.argv[1], root, hz, depth)
                 time.sleep(0.5)
             check_dual_output(sys.argv[1], root)
+            check_move(sys.argv[1], root)
             if len(sys.argv) > 2:
                 check_controls(sys.argv[2], root)
+            check_no_default(sys.argv[1], root)
         check_fixed_rate(sys.argv[1], root)

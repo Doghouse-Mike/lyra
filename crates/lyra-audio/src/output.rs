@@ -1,4 +1,4 @@
-use crate::{Controls, Decoder, EqFilter, Equalizer, Error, Output, Result, volume};
+use crate::{Controls, Decoder, EqFilter, Equalizer, Error, Output, Result, devices, volume};
 use pipewire as pw;
 use pw::{
     loop_::Timeout,
@@ -63,15 +63,7 @@ fn latency_frames(rate: u32) -> u32 {
     }
 }
 
-pub(super) fn play(mut decoder: Decoder, mut output: Output, controls: &Controls) -> Result<()> {
-    // Resolve the default once per playback, including across rate changes.
-    // Use the same no-move, no-fallback policy as an explicit selection.
-    if output.target.is_none() {
-        output.target = crate::output_devices()?
-            .into_iter()
-            .find(|device| device.is_default && device.available)
-            .map(|device| device.node_name);
-    }
+pub(super) fn play(mut decoder: Decoder, output: Output, controls: &Controls) -> Result<()> {
     // Samples of a new rate that arrived with the switch to it (see `Fed::Rate`).
     let mut carry = Vec::new();
     let mut first = true;
@@ -302,7 +294,7 @@ impl Drop for DisconnectGuard<'_, '_> {
 #[derive(Default)]
 struct Routes {
     target: Option<String>,
-    sinks: HashMap<u32, bool>,
+    devices: Rc<devices::Found>,
     unlinking: HashSet<u32>,
     links: HashMap<u32, (u32, u32)>,
 }
@@ -310,27 +302,16 @@ struct Routes {
 impl Routes {
     fn add(&mut self, global: &GlobalObject<&spa::utils::dict::DictRef>) {
         let Some(props) = global.props else { return };
-        match global.type_ {
-            ObjectType::Node if props.get("media.class") == Some("Audio/Sink") => {
-                let selected = self.target.as_deref().is_some_and(|target| {
-                    props.get("node.name") == Some(target)
-                        || props.get("object.serial") == Some(target)
-                });
-                self.sinks.insert(global.id, selected);
+        if global.type_ == ObjectType::Link {
+            let node = |key| props.get(key).and_then(|v| v.parse::<u32>().ok());
+            if let (Some(from), Some(to)) = (node("link.output.node"), node("link.input.node")) {
+                self.links.insert(global.id, (from, to));
             }
-            ObjectType::Link => {
-                let node = |key| props.get(key).and_then(|v| v.parse::<u32>().ok());
-                if let (Some(from), Some(to)) = (node("link.output.node"), node("link.input.node"))
-                {
-                    self.links.insert(global.id, (from, to));
-                }
-            }
-            _ => {}
         }
     }
 
     fn remove(&mut self, id: u32) {
-        self.sinks.remove(&id);
+        self.devices.remove(id);
         self.links.remove(&id);
         self.unlinking.remove(&id);
     }
@@ -338,14 +319,16 @@ impl Routes {
     // Only touch links sourced by this stream. Wait for the chosen sink
     // before pruning duplicates so a filter or unknown default is left alone.
     fn reconcile(&mut self, stream: u32, registry: &pw::registry::Registry) -> Result<bool> {
-        if self
-            .links
-            .values()
-            .any(|&(from, to)| from == stream && self.sinks.get(&to) == Some(&true))
+        if let Some(selected) = self.devices.selected(self.target.as_deref())
+            && self
+                .links
+                .values()
+                .any(|&(from, to)| from == stream && to == selected)
         {
             for (&link, &(from, to)) in &self.links {
                 if from == stream
-                    && self.sinks.get(&to) == Some(&false)
+                    && to != selected
+                    && self.devices.is_sink(to)
                     && self.unlinking.insert(link)
                 {
                     log::warn!(
@@ -408,13 +391,14 @@ fn render(
     // real-time data thread instead of hopping through this normal-priority loop.
     let mut flags = StreamFlags::AUTOCONNECT
         | StreamFlags::MAP_BUFFERS
-        | StreamFlags::DONT_RECONNECT
         | StreamFlags::INACTIVE
         | StreamFlags::RT_PROCESS;
+    if output.target.is_some() {
+        flags |= StreamFlags::DONT_RECONNECT;
+    }
     if output.exclusive {
         flags |= StreamFlags::EXCLUSIVE;
         props.insert("node.exclusive", "true");
-        props.insert("node.dont-move", "true");
     }
     let stream = StreamBox::new(&core, "Lyra", props)?;
     let mut eq_seen = controls.equalizer_version.load(Ordering::Acquire);
@@ -545,12 +529,14 @@ fn render(
         target: output.target,
         ..Routes::default()
     }));
+    let weak = registry.downgrade();
     let added = routes.clone();
     let removed = routes.clone();
     let _registry_listener = registry
         .add_listener_local()
         .global_remove(move |id| removed.borrow_mut().remove(id))
         .global(move |global| {
+            devices::on_global(global, &added.borrow().devices, &weak);
             added.borrow_mut().add(global);
             if global.type_ == ObjectType::Node
                 && global.props.and_then(|p| p.get("node.name")) == Some(NODE_NAME)

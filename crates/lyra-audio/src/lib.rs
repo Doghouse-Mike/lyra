@@ -72,7 +72,7 @@ fn frames_time(frames: u64, rate: u32) -> std::time::Duration {
 #[derive(Debug, Clone)]
 pub struct Output {
     /// PipeWire node name ([`OutputDevice::node_name`]) or object serial.
-    /// None follows the default at open.
+    /// None follows the system default throughout playback.
     pub target: Option<String>,
     /// Request an exclusive link. Implies `strict_rate`. Neither this nor matching
     /// rates proves bit identity.

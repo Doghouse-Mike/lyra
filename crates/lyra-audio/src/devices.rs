@@ -1,4 +1,4 @@
-//! Read-only listing of PipeWire sinks.
+//! Read-only discovery of PipeWire sinks, shared by listing and playback.
 
 use crate::{Error, Result};
 use pipewire as pw;
@@ -54,6 +54,7 @@ pub struct OutputDevice {
 /// The node and card properties a sink's name, kind and availability come from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SinkProps {
+    serial: Option<String>,
     node_name: String,
     description: String,
     nick: Option<String>,
@@ -77,16 +78,16 @@ struct CardProps {
 }
 
 #[derive(Default)]
-struct Found {
+pub(super) struct Found {
     /// By registry id, in announcement order. Filled from the registry, then from each
     /// node's full info: the registry leaves out the port and bus.
     sinks: RefCell<Vec<(u32, SinkProps)>>,
-    nodes: RefCell<Vec<(Node, NodeListener)>>,
+    nodes: RefCell<HashMap<u32, (Node, NodeListener)>>,
     cards: RefCell<HashMap<u32, CardProps>>,
     /// (card id, route device index) of output ports reported unplugged.
     unplugged: RefCell<HashSet<(u32, i32)>>,
-    devices: RefCell<Vec<(Device, DeviceListener)>>,
-    metadata: RefCell<Vec<(Metadata, MetadataListener)>>,
+    devices: RefCell<HashMap<u32, (Device, DeviceListener)>>,
+    metadata: RefCell<HashMap<u32, (Metadata, MetadataListener)>>,
     default_sink: RefCell<Option<String>>,
     configured_sink: RefCell<Option<String>>,
     synced: Cell<Option<i32>>,
@@ -158,7 +159,34 @@ pub fn output_devices() -> Result<Vec<OutputDevice>> {
     Ok(devices)
 }
 
-fn on_global(
+impl Found {
+    pub(super) fn selected(&self, target: Option<&str>) -> Option<u32> {
+        let default = self.default_sink.borrow();
+        let name = target.or(default.as_deref())?;
+        self.sinks.borrow().iter().find_map(|(id, sink)| {
+            (sink.node_name == name || sink.serial.as_deref() == target && target.is_some())
+                .then_some(*id)
+        })
+    }
+
+    pub(super) fn is_sink(&self, id: u32) -> bool {
+        self.sinks.borrow().iter().any(|(i, _)| *i == id)
+    }
+
+    pub(super) fn remove(&self, id: u32) {
+        self.sinks.borrow_mut().retain(|(i, _)| *i != id);
+        self.nodes.borrow_mut().remove(&id);
+        self.cards.borrow_mut().remove(&id);
+        self.devices.borrow_mut().remove(&id);
+        self.unplugged.borrow_mut().retain(|(card, _)| *card != id);
+        if self.metadata.borrow_mut().remove(&id).is_some() {
+            self.default_sink.take();
+            self.configured_sink.take();
+        }
+    }
+}
+
+pub(super) fn on_global(
     global: &GlobalObject<&pw::spa::utils::dict::DictRef>,
     found: &Rc<Found>,
     registry: &pw::registry::RegistryWeak,
@@ -177,6 +205,7 @@ fn on_global(
                 return;
             };
             let mut sink = SinkProps {
+                serial: get("object.serial"),
                 description: node_name.clone(),
                 node_name,
                 ..SinkProps::default()
@@ -204,7 +233,7 @@ fn on_global(
                     }
                 })
                 .register();
-            found.nodes.borrow_mut().push((node, listener));
+            found.nodes.borrow_mut().insert(global.id, (node, listener));
         }
         ObjectType::Device if props.get("media.class") == Some("Audio/Device") => {
             found.cards.borrow_mut().insert(
@@ -241,7 +270,10 @@ fn on_global(
                 })
                 .register();
             device.enum_params(0, Some(ParamType::EnumRoute), 0, u32::MAX);
-            found.devices.borrow_mut().push((device, listener));
+            found
+                .devices
+                .borrow_mut()
+                .insert(global.id, (device, listener));
         }
         ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
             let Some(registry) = registry.upgrade() else {
@@ -258,6 +290,11 @@ fn on_global(
                         && subject == pw::core::PW_ID_CORE
                     {
                         let slot = match key {
+                            None => {
+                                state.default_sink.take();
+                                state.configured_sink.take();
+                                return 0;
+                            }
                             Some("default.audio.sink") => &state.default_sink,
                             Some("default.configured.audio.sink") => &state.configured_sink,
                             _ => return 0,
@@ -267,7 +304,10 @@ fn on_global(
                     0
                 })
                 .register();
-            found.metadata.borrow_mut().push((metadata, listener));
+            found
+                .metadata
+                .borrow_mut()
+                .insert(global.id, (metadata, listener));
         }
         _ => {}
     }
@@ -535,6 +575,7 @@ mod tests {
             bus: Some("pci".into()),
             api: Some("alsa".into()),
             form_factor: None,
+            serial: None,
         }
     }
 
