@@ -18,7 +18,7 @@ use std::{
     io::{self, Read},
     sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Which rendition of a song to stream.
@@ -99,7 +99,48 @@ pub struct Track {
     pub aac: Option<AacVariant>,
 }
 
+/// Apple uses both plain epoch seconds and Akamai tokens such as
+/// hdnea=st=...~exp=...~hmac=... . Decode the query before splitting the token.
+fn url_expiry(raw: &str) -> Option<SystemTime> {
+    fn expiry(name: &str, value: &str) -> Option<SystemTime> {
+        match name.to_ascii_lowercase().as_str() {
+            "exp" | "expires" | "expiration" => {
+                UNIX_EPOCH.checked_add(Duration::from_secs(value.parse().ok()?))
+            }
+            _ => None,
+        }
+    }
+
+    let url = url::Url::parse(raw).ok()?;
+    url.query_pairs()
+        .filter_map(|(key, value)| match key.to_ascii_lowercase().as_str() {
+            "hdnea" | "hdnts" | "hdntl" | "token" | "auth" | "x-apple-token" => value
+                .split('~')
+                .filter_map(|field| field.split_once('='))
+                .filter_map(|(key, value)| expiry(key, value))
+                .min(),
+            _ => expiry(&key, &value),
+        })
+        .min()
+}
+
 impl Track {
+    /// Earliest known expiry of the master, renditions, media or key URLs.
+    pub fn url_expiry(&self) -> Option<SystemTime> {
+        [
+            self.song.enhanced_hls.as_deref(),
+            Some(self.variant.url()),
+            self.aac.as_ref().map(|v| v.url.as_str()),
+            Some(self.media.file_url.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.media.key_uris.iter().map(String::as_str))
+        .filter(|url| url.contains('?'))
+        .filter_map(url_expiry)
+        .min()
+    }
+
     /// Catalog → master playlist → ALAC or AAC variant → media playlist.
     /// [`Want::Alac`] on a song without lossless is [`Error::Unavailable`]; ask
     /// again with [`Want::Aac`] to fall back.
@@ -332,8 +373,8 @@ fn playback_read_ahead(bits_per_sec: Option<f64>) -> usize {
 struct Shared {
     buf: VecDeque<u8>,
     received: u64,
-    /// Set once the body ended, cleanly (None) or not.
-    end: Option<Option<String>>,
+    /// Keep HTTP failures typed across the reader boundary.
+    end: Option<Result<()>>,
     progress: Option<Instant>,
     cancelled: bool,
     /// Maximum unread bytes for the selected rendition or prefetched opening.
@@ -388,7 +429,7 @@ impl Canceller {
 
     /// Whether the whole body arrived.
     pub fn is_complete(&self) -> bool {
-        matches!(guard(&self.0.0).end, Some(None))
+        matches!(guard(&self.0.0).end, Some(Ok(())))
     }
 }
 
@@ -443,7 +484,7 @@ impl Download {
             .spawn(move || {
                 let result = fetch(&agent, &source, start, &worker_shared);
                 let (lock, ready) = &*worker_shared;
-                guard(lock).end = Some(result.err().map(|e| e.to_string()));
+                guard(lock).end = Some(result);
                 ready.notify_all();
             })?;
         Ok(Download { shared })
@@ -487,6 +528,8 @@ fn fetch(
         match fetch_from(agent, source, &mut offset, shared, &mut window) {
             Ok(true) => return Ok(()),
             Ok(false) => failures = 0,
+            // Retrying the same rejected URL only delays a fresh resolution.
+            Err(e) if e.is_url_rejected() => return Err(e),
             Err(e) => {
                 failures += 1;
                 if failures >= ATTEMPTS {
@@ -612,8 +655,11 @@ impl Read for Download {
                 return Ok(n);
             }
             match &s.end {
-                Some(None) => return Ok(0),
-                Some(Some(e)) => return Err(io::Error::other(e.clone())),
+                Some(Ok(())) => return Ok(0),
+                Some(Err(Error::Status(status))) => {
+                    return Err(io::Error::other(Error::Status(*status)));
+                }
+                Some(Err(e)) => return Err(io::Error::other(e.to_string())),
                 None => {}
             }
             let since = s.progress.unwrap_or(waiting).max(waiting);
@@ -1004,6 +1050,44 @@ mod tests {
             request.push(byte[0]);
         }
         String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    #[test]
+    fn signed_urls_use_the_earliest_decodable_expiration() {
+        for query in [
+            "hdnea=st=10~exp=200~hmac=abc",
+            "HDNTS=exp%3D200%7Ehmac%3Dabc",
+            "hdntl=exp=400~exp=200",
+            "Expires=200&exp=300",
+            "exp=bad&expiration=200",
+        ] {
+            assert_eq!(
+                url_expiry(&format!("https://cdn.test/music?{query}")),
+                Some(UNIX_EPOCH + Duration::from_secs(200)),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            url_expiry("https://cdn.test/music?hdnea=st=123~exp=bad"),
+            None
+        );
+    }
+
+    #[test]
+    fn cdn_rejection_survives_the_download_and_mp4_reader() {
+        let (url, worker) = local_server(|listener| {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_request(&mut socket);
+            write!(
+                socket,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let download = Download::start(ureq::Agent::new_with_defaults(), url, 0).unwrap();
+        let error = fmp4::Reader::new(download).err().unwrap();
+        worker.join().unwrap();
+        assert!(error.is_url_rejected(), "{error}");
     }
 
     #[test]
