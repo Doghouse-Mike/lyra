@@ -421,19 +421,6 @@ impl NativePlayback {
         }
     }
 
-    /// The chosen device, or the system default while it is unplugged or gone: a stream
-    /// pinned to it would never play. Asks PipeWire only when a device is chosen.
-    fn playable_target(&self) -> Option<String> {
-        let target = lock(&self.settings).device.clone()?;
-        let devices = lyra_audio::output_devices().ok();
-        if target_playable(&target, devices.as_deref()) {
-            Some(target)
-        } else {
-            log::warn!("audio output {target} is not connected; playing on the system default");
-            None
-        }
-    }
-
     /// Hands the player in `old`, if any, to its own thread to shut down: dropping a player
     /// joins its decode thread, which may be inside FairPlay or waiting on a stalled
     /// download. Call with the `state` lock held, so a starting player cannot miss it.
@@ -504,6 +491,9 @@ impl NativePlayback {
             return Ok(estimated);
         }
         let superseded = || self.is_superseded(stamp);
+        let mut device_check = DeviceCheck::start(lock(&self.settings).device.is_some(), || {
+            lyra_audio::output_devices().ok()
+        });
         let fairplay = match self.account().and_then(|a| wait_fairplay(&a, superseded)) {
             Ok(Some(fp)) => fp,
             Ok(None) => return Ok(estimated),
@@ -587,30 +577,42 @@ impl NativePlayback {
             }
         };
         let handoff = decoder.handoff();
-        let target = self.playable_target();
+        let mut devices: Option<CheckedDevices> = None;
         // Start only once every retired player is gone. New players retire only under the
         // state lock, so none can start retiring while this one starts.
-        let mut state = loop {
+        let (mut state, output) = loop {
             let state = lock(&self.state);
             if superseded() {
                 return Ok(quality);
             }
             let retiring = lock(&self.retiring.count);
-            if *retiring == 0 {
-                break state;
+            if *retiring != 0 {
+                drop(state);
+                drop(self.retiring.done.wait_timeout(retiring, POLL));
+                continue;
             }
-            drop(state);
-            drop(self.retiring.done.wait_timeout(retiring, POLL));
+            drop(retiring);
+            let mut output = self.output();
+            if output.target.is_some() {
+                // Settings can change during startup, including default → selected.
+                // Never wait for PipeWire under the transport lock.
+                let Some(checked) = &devices else {
+                    drop(state);
+                    let check = device_check.take().unwrap_or_else(|| {
+                        DeviceCheck::spawn(|| lyra_audio::output_devices().ok())
+                    });
+                    devices = Some(check.wait(superseded));
+                    continue;
+                };
+                checked.apply(&mut output);
+            }
+            break (state, output);
         };
         // A token change can happen while the cached stream or decoder is opening.
         if replay_generation.is_some_and(|generation| lock(&self.recent).generation != generation) {
             *state = PlaybackState::Idle;
             return Err(Error::Unauthorized);
         }
-        let output = Output {
-            target,
-            ..self.output()
-        };
         let wake = lock(&self.settings).end_waker.clone();
         let player = match Player::open_notifying(decoder, output, state.is_paused(), move || {
             if let Some(wake) = wake {
@@ -999,6 +1001,59 @@ fn output_kind(kind: lyra_audio::DeviceKind) -> OutputKind {
         lyra_audio::DeviceKind::Display => OutputKind::Display,
         lyra_audio::DeviceKind::Usb => OutputKind::Usb,
         lyra_audio::DeviceKind::Bluetooth => OutputKind::Bluetooth,
+    }
+}
+
+/// A single snapshot works even if the chosen sink changes while the stream opens.
+/// Dropping the receiver abandons the check. Only the bounded PipeWire query remains
+/// on the worker, with no player state and no blocking send.
+struct DeviceCheck(mpsc::Receiver<CheckedDevices>);
+
+struct CheckedDevices(Option<Vec<lyra_audio::OutputDevice>>);
+
+impl DeviceCheck {
+    fn start(
+        selected: bool,
+        query: impl FnOnce() -> Option<Vec<lyra_audio::OutputDevice>> + Send + 'static,
+    ) -> Option<Self> {
+        selected.then(|| Self::spawn(query))
+    }
+
+    fn spawn(
+        query: impl FnOnce() -> Option<Vec<lyra_audio::OutputDevice>> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        if let Err(e) = thread::Builder::new()
+            .name("lyra-output-check".into())
+            .spawn(move || {
+                let _ = tx.send(CheckedDevices(query()));
+            })
+        {
+            log::warn!("could not check audio outputs: {e}");
+        }
+        Self(rx)
+    }
+
+    fn wait(self, superseded: impl Fn() -> bool) -> CheckedDevices {
+        while !superseded() {
+            match self.0.recv_timeout(POLL) {
+                Ok(devices) => return devices,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        CheckedDevices(None)
+    }
+}
+
+impl CheckedDevices {
+    fn apply(&self, output: &mut Output) {
+        if let Some(target) = &output.target
+            && !target_playable(target, self.0.as_deref())
+        {
+            log::warn!("audio output {target} is not connected; playing on the system default");
+            output.target = None;
+        }
     }
 }
 
@@ -2001,11 +2056,11 @@ mod tests {
         )
     }
 
-    /// Waits until the closure counted by `alive` is gone, i.e. its prefetch thread ended.
+    /// Waits until the worker closure counted by `alive` is gone.
     fn wait_finished(alive: &Arc<()>) {
         let deadline = Instant::now() + PROMPT;
         while Arc::strong_count(alive) > 1 {
-            assert!(Instant::now() < deadline, "the prefetch never finished");
+            assert!(Instant::now() < deadline, "the worker never finished");
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -2168,6 +2223,56 @@ mod tests {
         gate.release.send(()).unwrap();
         wait_finished(&gate.alive);
         assert_eq!(cached(&playback), newer);
+    }
+
+    #[test]
+    fn device_check_overlaps_startup_and_falls_back_only_for_a_missing_sink() {
+        assert!(DeviceCheck::start(false, || panic!("no device selected")).is_none());
+        let (started, running) = mpsc::channel();
+        let (release, stream_ready) = mpsc::channel();
+        let check = DeviceCheck::start(true, move || {
+            started.send(()).unwrap();
+            stream_ready.recv_timeout(PROMPT).unwrap();
+            Some(Vec::new())
+        })
+        .unwrap();
+        // The query is already running before the caller finishes opening the stream.
+        running.recv_timeout(PROMPT).unwrap();
+        let mut output = Output {
+            target: Some("sink.dac".into()),
+            ..Output::default()
+        };
+        release.send(()).unwrap();
+        check.wait(|| false).apply(&mut output);
+        assert!(output.target.is_none());
+
+        output.target = Some("sink.dac".into());
+        DeviceCheck::spawn(|| None)
+            .wait(|| false)
+            .apply(&mut output);
+        assert_eq!(
+            output.target.as_deref(),
+            Some("sink.dac"),
+            "unknown is playable"
+        );
+    }
+
+    #[test]
+    fn a_superseded_open_abandons_a_running_device_check() {
+        let (release, blocked) = mpsc::channel();
+        let alive = Arc::new(());
+        let held = alive.clone();
+        let check = DeviceCheck::spawn(move || {
+            let _held = held;
+            let _ = blocked.recv();
+            Some(Vec::new())
+        });
+        let superseded = AtomicBool::new(false);
+        // First poll starts the wait. The next poll observes cancellation.
+        let result = within(move || check.wait(|| superseded.swap(true, Ordering::AcqRel)));
+        assert!(result.is_some(), "waited for the blocked PipeWire query");
+        release.send(()).unwrap();
+        wait_finished(&alive);
     }
 
     #[test]
