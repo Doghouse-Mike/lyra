@@ -25,6 +25,7 @@ fn equalizer(spec: &str) -> Result<Option<Equalizer>, String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let mut output = Output::default();
     let mut actions = Vec::new();
@@ -70,6 +71,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let state = player.state();
         if last.as_ref() != Some(&state) {
             println!("state {state:?} at {}", player.position_frames());
+            if let Some(reason) = player.disconnected_output() {
+                println!("disconnected {reason}");
+            }
             last = Some(state.clone());
         }
         match state {

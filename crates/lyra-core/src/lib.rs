@@ -608,6 +608,8 @@ pub enum PlayerState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerStatus {
     pub state: PlayerState,
+    /// Description of the lost output while paused by a disconnect.
+    pub disconnected_output: Option<String>,
     pub position: Duration,
     pub duration: Duration,
     pub quality: Option<StreamQuality>,

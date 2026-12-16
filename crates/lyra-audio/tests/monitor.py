@@ -3,6 +3,7 @@
 Usage: monitor.py LYRA_AUDIO [CONTROLS_EXAMPLE]
 """
 import itertools
+import json
 import math
 import os
 from pathlib import Path
@@ -178,6 +179,132 @@ def check_dual_output(binary, root):
             print(f"{args or 'default'}: extra links removed, all 96000 frames submitted")
 
 
+def node(name):
+    objects = json.loads(subprocess.check_output(["pw-dump"], timeout=3))
+    return next(o for o in objects if o["type"] == "PipeWire:Interface:Node"
+                and o["info"]["props"].get("node.name") == name)
+
+
+def set_default(name):
+    subprocess.run(["wpctl", "set-default", str(node(name)["id"])], check=True, timeout=3)
+
+
+def stereo_route(name):
+    deadline = time.monotonic() + 1
+    while True:
+        links = subprocess.check_output(["pw-link", "-l"], text=True, timeout=3)
+        if links.count("|-> ") == 2 and all(
+            f"lyra.audio:output_{ch}\n  |-> {name}:playback_{ch}" in links
+            for ch in ("FL", "FR")
+        ):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"expected a stereo route to {name}: {links}")
+        time.sleep(0.02)
+
+
+def check_move(binary, root):
+    path = root / "move.wav"
+    write_wav(path, 48000, [(123456, -123456)] * 96000)
+    for args in [(), ("--target", "lyra.test")]:
+        with process(binary, *args, path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     text=True) as player:
+            stereo_route("lyra.test")
+            props = node("lyra.audio")["info"]["props"]
+            if not args and any(k in props for k in
+                                ("target.object", "node.dont-move", "node.dont-fallback")):
+                raise RuntimeError(f"default stream was pinned: {props}")
+            set_default("lyra.speaker")
+            time.sleep(0.2)
+            stereo_route("lyra.test" if args else "lyra.speaker")
+            if node("lyra.audio")["info"]["props"]["object.serial"] != props["object.serial"]:
+                raise RuntimeError("stream restarted during the move")
+            out, error = player.communicate(timeout=4)
+            if player.returncode or "96000 frames submitted" not in out:
+                raise RuntimeError(f"playback interrupted: {out} {error}")
+            result = "stayed pinned" if args else "followed the new default"
+            print(f"{args or 'default'}: {result}, one stereo route, all 96000 frames submitted")
+        set_default("lyra.test")
+
+
+def make_headphones():
+    subprocess.run(["pw-cli", "create-node", "adapter", """{
+        factory.name = support.null-audio-sink
+        node.name = lyra.headphones
+        node.description = Headphones
+        media.class = Audio/Sink
+        object.linger = true
+        audio.position = [ FL FR ]
+    }"""], check=True, timeout=3, capture_output=True)
+    time.sleep(0.1)
+    return node("lyra.headphones")["id"]
+
+
+def check_disconnect(controls, root, explicit, reconnect=False):
+    path = root / "disconnect.wav"
+    write_wav(path, 48000, [(123456 << 8, -123456 << 8)] * 96000)
+    headphones = make_headphones()
+    args = ("--target", "lyra.headphones") if explicit else ()
+    if not explicit:
+        set_default("lyra.headphones")
+    monitor = root / "fallback.pcm"
+    with monitor.open("wb") as output, process(
+        "pw-record", "--target", "lyra.test", "--raw", "--format", "s32",
+        "--channels", "2", "--rate", "48000", "-P",
+        "{ stream.capture.sink = true }", "-", stdout=output
+    ) as recorder, process(
+        controls, *args, "--at", "1.6", "resume", path, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True
+    ) as player:
+        links = subprocess.check_output(["pw-link", "-l"], text=True, timeout=3)
+        if not all(f"lyra.audio:output_{ch}\n  |-> lyra.headphones:playback_{ch}" in links
+                   for ch in ("FL", "FR")):
+            raise RuntimeError(f"headphones not playing: {links}")
+        subprocess.run(["pw-cli", "destroy", str(headphones)], check=True, timeout=3)
+        time.sleep(0.45)
+        if player.poll() is not None:
+            raise RuntimeError(f"player exited on disconnect: {player.communicate()}")
+        recorder.terminate()
+        recorder.wait(timeout=3)
+        pcm = monitor.read_bytes()
+        if not pcm or any(pcm):
+            raise RuntimeError(f"expected only silence on fallback, {len(pcm)} bytes captured")
+        if reconnect:
+            headphones = make_headphones()
+        time.sleep(0.85)
+        stereo_route("lyra.headphones" if reconnect else "lyra.test")
+        out, error = player.communicate(timeout=5)
+        paused = [int(line.split()[-1]) for line in out.splitlines() if line.startswith("state Paused")]
+        if (player.returncode or len(paused) != 1 or not 0 < paused[0] < 96000
+                or "disconnected Headphones" not in out or "Failed" in out
+                or f"action resume at {paused[0]}" not in out or "frames 96000" not in out
+                or ("not connected" in error) != (explicit and not reconnect)):
+            raise RuntimeError(f"disconnect: {out} {error}")
+        dest = "reconnected headphones" if reconnect else "default"
+        print(f"{args or 'default'}: paused at {paused[0]} on disconnect, fallback silent, "
+              f"resumed on {dest}, all 96000 frames submitted")
+    if reconnect:
+        subprocess.run(["pw-cli", "destroy", str(headphones)], check=True, timeout=3)
+    set_default("lyra.test")
+
+
+def check_no_default(binary, root):
+    path = root / "no-default.wav"
+    write_wav(path, 48000, [(123456, -123456)] * 48000)
+    subprocess.run(["pw-metadata", "-d", "0", "default.audio.sink"], check=True,
+                   timeout=3, capture_output=True)
+    with process(binary, path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                 text=True) as player:
+        metadata = subprocess.check_output(["pw-metadata"], text=True, timeout=3)
+        if "default.audio.sink" in metadata:
+            raise RuntimeError(f"default unexpectedly restored: {metadata}")
+        stereo_route("lyra.test")
+        out, error = player.communicate(timeout=4)
+        if player.returncode or "48000 frames submitted" not in out:
+            raise RuntimeError(f"no default: {out} {error}")
+        print("missing default metadata: all 48000 frames submitted")
+
+
 def check_fixed_rate(binary, temp_parent):
     """On a 48 kHz-only graph (like laptop speakers), default playback resamples and
     succeeds while --strict-rate refuses the rate mismatch."""
@@ -247,6 +374,11 @@ context.objects = [
                 check(sys.argv[1], root, hz, depth)
                 time.sleep(0.5)
             check_dual_output(sys.argv[1], root)
+            check_move(sys.argv[1], root)
             if len(sys.argv) > 2:
                 check_controls(sys.argv[2], root)
+                check_disconnect(sys.argv[2], root, explicit=False)
+                check_disconnect(sys.argv[2], root, explicit=True)
+                check_disconnect(sys.argv[2], root, explicit=True, reconnect=True)
+            check_no_default(sys.argv[1], root)
         check_fixed_rate(sys.argv[1], root)

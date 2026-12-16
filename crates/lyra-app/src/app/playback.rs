@@ -134,6 +134,7 @@ impl Lyra {
             state: PlayerState::Loading,
             position: Duration::from_millis(start_ms),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: None,
         };
         self.progress
@@ -232,6 +233,7 @@ impl Lyra {
                 self.sync_mpris();
             }
             PlayerState::Paused => {
+                self.status.disconnected_output = None;
                 self.status.state = PlayerState::Playing;
                 let pos = self.progress.position_ms(self.clock);
                 self.progress
@@ -656,6 +658,13 @@ impl Lyra {
         if self.status.state == PlayerState::Paused && st.state == PlayerState::Ended {
             return changed;
         }
+        if st.state == PlayerState::Paused
+            && st.disconnected_output != self.status.disconnected_output
+            && let Some(device) = &st.disconnected_output
+        {
+            self.show_toast(format!("Paused because {device} disconnected"));
+            changed = true;
+        }
         let ended = st.state == PlayerState::Ended;
         self.status = st;
         self.sync_mpris();
@@ -728,11 +737,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn disconnected_output_freezes_the_playbar_and_notifies_once() {
+        let mut app = player();
+        app.play_tracks(vec![song("a", 180_000)], 0, false);
+        let paused = PlayerStatus {
+            state: PlayerState::Paused,
+            position: Duration::from_secs(8),
+            duration: Duration::from_secs(180),
+            disconnected_output: Some("Headphones".into()),
+            ..PlayerStatus::default()
+        };
+        assert!(app.on_status(app.play_seq, Ok(paused.clone())));
+        assert!(!app.is_playing());
+        assert_eq!(app.progress.position_ms(app.clock + 5.0), 8000.0);
+        assert_eq!(
+            app.toast.take().unwrap().text,
+            "Paused because Headphones disconnected"
+        );
+        app.on_status(app.play_seq, Ok(paused));
+        assert!(app.toast.is_none());
+        app.toggle_play();
+        assert!(app.is_playing());
+        assert!(app.status.disconnected_output.is_none());
+        assert_eq!(app.progress.position_ms(app.clock), 8000.0);
+    }
+
     fn ended(dur: u64) -> PlayerStatus {
         PlayerStatus {
             state: PlayerState::Ended,
             position: Duration::from_millis(dur),
             duration: Duration::from_millis(dur),
+            disconnected_output: None,
             quality: None,
         }
     }
@@ -846,6 +882,7 @@ mod tests {
                 state: PlayerState::Playing,
                 position: Duration::from_secs(3),
                 duration: Duration::from_secs(180),
+                disconnected_output: None,
                 quality: None,
             }),
         );
@@ -972,6 +1009,7 @@ mod tests {
                 state: PlayerState::Ended,
                 position: Duration::from_millis(180_000),
                 duration: Duration::from_millis(180_000),
+                disconnected_output: None,
                 quality: None,
             }),
         );
@@ -995,6 +1033,7 @@ mod tests {
                 state: PlayerState::Playing,
                 position: Duration::from_secs(2),
                 duration: Duration::from_secs(180),
+                disconnected_output: None,
                 quality: None,
             }),
         );

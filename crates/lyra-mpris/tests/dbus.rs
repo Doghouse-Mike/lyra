@@ -74,6 +74,7 @@ fn dbus_mpris_service_roundtrip_and_commands() {
         state: PlayerState::Playing,
         position: Duration::from_secs(30),
         duration: Duration::from_millis(track.duration_ms),
+        disconnected_output: None,
         quality: Some(StreamQuality {
             codec: "alac".to_string(),
             sample_rate: Some(192_000),
@@ -271,6 +272,7 @@ fn dbus_mpris_service_roundtrip_and_commands() {
         state: PlayerState::Paused,
         position: Duration::from_secs(95), // jumped >1.5s from ~30s
         duration: Duration::from_millis(track.duration_ms),
+        disconnected_output: Some("Headphones".into()),
         quality: Some(StreamQuality {
             codec: "alac".to_string(),
             sample_rate: Some(192_000),
@@ -345,6 +347,7 @@ fn stale_status_does_not_rewind_volume_or_seek() {
         state: PlayerState::Playing,
         position: Duration::from_secs(30),
         duration: Duration::from_millis(track.duration_ms),
+        disconnected_output: None,
         quality: None,
     };
     mpris.update(Some(&track), &playing, 0.8, false, false);

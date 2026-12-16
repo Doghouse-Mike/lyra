@@ -1,4 +1,4 @@
-use crate::{Controls, Decoder, EqFilter, Equalizer, Error, Output, Result, volume};
+use crate::{Controls, Decoder, EqFilter, Equalizer, Error, Output, Result, devices, volume};
 use pipewire as pw;
 use pw::{
     loop_::Timeout,
@@ -63,15 +63,7 @@ fn latency_frames(rate: u32) -> u32 {
     }
 }
 
-pub(super) fn play(mut decoder: Decoder, mut output: Output, controls: &Controls) -> Result<()> {
-    // Resolve the default once per playback, including across rate changes.
-    // Use the same no-move, no-fallback policy as an explicit selection.
-    if output.target.is_none() {
-        output.target = crate::output_devices()?
-            .into_iter()
-            .find(|device| device.is_default && device.available)
-            .map(|device| device.node_name);
-    }
+pub(super) fn play(mut decoder: Decoder, output: Output, controls: &Controls) -> Result<()> {
     // Samples of a new rate that arrived with the switch to it (see `Fed::Rate`).
     let mut carry = Vec::new();
     let mut first = true;
@@ -282,10 +274,19 @@ impl RenderState {
 
 /// Owned exclusively by the RT `process` callback listener.
 struct RtState {
-    reader: Consumer<[i32; 2]>,
+    reader: Option<Consumer<[i32; 2]>>,
+    returned: Rc<Cell<Option<Consumer<[i32; 2]>>>>,
     eq_rx: Consumer<Option<Equalizer>>,
     eq: EqFilter,
     shared: Arc<RenderState>,
+}
+
+// Dropping the listener on the control thread after disconnect hands
+// unconsumed PCM back for a new stream. No locks or messages on the RT path.
+impl Drop for RtState {
+    fn drop(&mut self) {
+        self.returned.set(self.reader.take());
+    }
 }
 
 /// Ensures the stream disconnects (stopping RT callbacks) before its listeners drop.
@@ -302,7 +303,7 @@ impl Drop for DisconnectGuard<'_, '_> {
 #[derive(Default)]
 struct Routes {
     target: Option<String>,
-    sinks: HashMap<u32, bool>,
+    devices: Rc<devices::Found>,
     unlinking: HashSet<u32>,
     links: HashMap<u32, (u32, u32)>,
 }
@@ -310,27 +311,16 @@ struct Routes {
 impl Routes {
     fn add(&mut self, global: &GlobalObject<&spa::utils::dict::DictRef>) {
         let Some(props) = global.props else { return };
-        match global.type_ {
-            ObjectType::Node if props.get("media.class") == Some("Audio/Sink") => {
-                let selected = self.target.as_deref().is_some_and(|target| {
-                    props.get("node.name") == Some(target)
-                        || props.get("object.serial") == Some(target)
-                });
-                self.sinks.insert(global.id, selected);
+        if global.type_ == ObjectType::Link {
+            let node = |key| props.get(key).and_then(|v| v.parse::<u32>().ok());
+            if let (Some(from), Some(to)) = (node("link.output.node"), node("link.input.node")) {
+                self.links.insert(global.id, (from, to));
             }
-            ObjectType::Link => {
-                let node = |key| props.get(key).and_then(|v| v.parse::<u32>().ok());
-                if let (Some(from), Some(to)) = (node("link.output.node"), node("link.input.node"))
-                {
-                    self.links.insert(global.id, (from, to));
-                }
-            }
-            _ => {}
         }
     }
 
     fn remove(&mut self, id: u32) {
-        self.sinks.remove(&id);
+        self.devices.remove(id);
         self.links.remove(&id);
         self.unlinking.remove(&id);
     }
@@ -338,14 +328,17 @@ impl Routes {
     // Only touch links sourced by this stream. Wait for the chosen sink
     // before pruning duplicates so a filter or unknown default is left alone.
     fn reconcile(&mut self, stream: u32, registry: &pw::registry::Registry) -> Result<bool> {
-        if self
-            .links
-            .values()
-            .any(|&(from, to)| from == stream && self.sinks.get(&to) == Some(&true))
+        if let Some(selected) = self.devices.selected(self.target.as_deref())
+            && self
+                .links
+                .values()
+                .any(|&(from, to)| from == stream && to == selected)
         {
+            self.devices.playing(selected);
             for (&link, &(from, to)) in &self.links {
                 if from == stream
-                    && self.sinks.get(&to) == Some(&false)
+                    && to != selected
+                    && self.devices.is_sink(to)
                     && self.unlinking.insert(link)
                 {
                     log::warn!(
@@ -357,7 +350,16 @@ impl Routes {
                         .map_err(|e| Error::Output(format!("cannot unlink extra output: {e}")))?;
                 }
             }
+        } else if let Some(&(_, sink)) = self
+            .links
+            .values()
+            .find(|&&(from, to)| from == stream && self.devices.is_sink(to))
+        {
+            // Metadata may be absent. Track the actual output even then.
+            self.devices.playing(sink);
         }
+        // Keep the last destination across link removals: PipeWire can
+        // remove both links before announcing that their sink is gone.
         Ok(self.unlinking.is_empty())
     }
 }
@@ -369,6 +371,56 @@ fn render(
     done: Arc<AtomicBool>,
     controls: &Controls,
 ) -> Result<()> {
+    let mut reader = reader;
+    let mut current = output.clone();
+    loop {
+        let Some((description, remaining)) =
+            render_stream(rate, current, reader, done.clone(), controls)?
+        else {
+            return Ok(());
+        };
+        reader = remaining;
+        {
+            let mut reason = controls
+                .disconnected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *reason = Some(description);
+            controls.paused.store(true, Ordering::Release);
+        }
+        (controls.notify)();
+        while controls.paused.load(Ordering::Acquire) && !controls.stopped.load(Ordering::Acquire) {
+            if controls.waiting.load(Ordering::Acquire) {
+                controls.stopped.store(true, Ordering::Release);
+                return Ok(());
+            }
+            thread::park();
+        }
+        if controls.stopped.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        current = output.clone();
+        if let Some(target) = &current.target
+            && let Ok(devices) = crate::output_devices()
+            && !devices
+                .iter()
+                .any(|d| &d.node_name == target && d.available)
+        {
+            log::warn!("audio output {target} is not connected; playing on the system default");
+            current.target = None;
+        }
+    }
+}
+
+type Interrupted = (String, Consumer<[i32; 2]>);
+
+fn render_stream(
+    rate: u32,
+    output: Output,
+    reader: Consumer<[i32; 2]>,
+    done: Arc<AtomicBool>,
+    controls: &Controls,
+) -> Result<Option<Interrupted>> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
@@ -408,13 +460,14 @@ fn render(
     // real-time data thread instead of hopping through this normal-priority loop.
     let mut flags = StreamFlags::AUTOCONNECT
         | StreamFlags::MAP_BUFFERS
-        | StreamFlags::DONT_RECONNECT
         | StreamFlags::INACTIVE
         | StreamFlags::RT_PROCESS;
+    if output.target.is_some() {
+        flags |= StreamFlags::DONT_RECONNECT;
+    }
     if output.exclusive {
         flags |= StreamFlags::EXCLUSIVE;
         props.insert("node.exclusive", "true");
-        props.insert("node.dont-move", "true");
     }
     let stream = StreamBox::new(&core, "Lyra", props)?;
     let mut eq_seen = controls.equalizer_version.load(Ordering::Acquire);
@@ -423,6 +476,10 @@ fn render(
     let (mut eq_tx, eq_rx) = RingBuffer::<Option<Equalizer>>::new(16);
 
     let shared = Arc::new(RenderState::new(done));
+    shared.frames.store(
+        controls.submitted.load(Ordering::Acquire),
+        Ordering::Relaxed,
+    );
 
     // Main-loop listener only: param_changed and drained run on this thread.
     let _ctrl_listener = stream
@@ -446,8 +503,10 @@ fn render(
 
     // Separate listener for the RT `process` callback so its `&mut RtState` is
     // accessed exclusively from PipeWire's data-loop thread.
+    let returned = Rc::new(Cell::new(None));
     let rt_state = RtState {
-        reader,
+        reader: Some(reader),
+        returned: returned.clone(),
         eq_rx,
         eq,
         shared: shared.clone(),
@@ -508,7 +567,8 @@ fn render(
                 s.held.fetch_add(1, Ordering::Release);
                 return;
             }
-            let available = rt.reader.slots();
+            let reader = rt.reader.as_mut().expect("reader lives until disconnect");
+            let available = reader.slots();
             let finished = s.done.load(Ordering::Acquire);
             if available < n && !finished {
                 // Transient decoder/network stall: output silence without consuming
@@ -521,7 +581,7 @@ fn render(
                 s.underruns.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            let written_frames = render_pcm(&mut rt.reader, &mut rt.eq, &mut dst[..n * STRIDE]);
+            let written_frames = render_pcm(reader, &mut rt.eq, &mut dst[..n * STRIDE]);
             // PipeWire can defer a short final chunk by a whole graph cycle.
             // Complete the last quantum with silence, outside the source frames.
             dst[written_frames * STRIDE..n * STRIDE].fill(0);
@@ -530,7 +590,7 @@ fn render(
             *chunk.stride_mut() = STRIDE as i32;
             *chunk.size_mut() = chunk_size;
             s.frames.fetch_add(written_frames as u64, Ordering::Release);
-            if s.done.load(Ordering::Acquire) && rt.reader.is_empty() {
+            if s.done.load(Ordering::Acquire) && reader.is_empty() {
                 s.ended.store(true, Ordering::Release);
             }
         })
@@ -541,16 +601,26 @@ fn render(
     let registry = ctrl_core.get_registry_rc()?;
     let nodes: Rc<RefCell<Vec<GlobalObject<PropertiesBox>>>> = Rc::default();
     let found = nodes.clone();
+    let lost = Rc::new(std::cell::OnceCell::new());
+    let loss = lost.clone();
+    let audio = shared.clone();
+    let devices = devices::Found::watching(move |description| {
+        audio.hold.store(true, Ordering::Release);
+        let _ = loss.set(description);
+    });
     let routes = Rc::new(RefCell::new(Routes {
+        devices: Rc::new(devices),
         target: output.target,
         ..Routes::default()
     }));
+    let weak = registry.downgrade();
     let added = routes.clone();
     let removed = routes.clone();
     let _registry_listener = registry
         .add_listener_local()
         .global_remove(move |id| removed.borrow_mut().remove(id))
         .global(move |global| {
+            devices::on_global(global, &added.borrow().devices, &weak);
             added.borrow_mut().add(global);
             if global.type_ == ObjectType::Node
                 && global.props.and_then(|p| p.get("node.name")) == Some(NODE_NAME)
@@ -590,7 +660,7 @@ fn render(
     let mut underruns_seen = 0u32;
     loop {
         if controls.stopped.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(None);
         }
         let id = stream.node_id();
         let routed = routes.borrow_mut().reconcile(id, &registry)?;
@@ -651,6 +721,13 @@ fn render(
         {
             return Err(Error::Output("PipeWire loop failed".into()));
         }
+        if let Some(description) = lost.get() {
+            drop(_disconnect);
+            drop(_rt_listener);
+            shared.report_progress(controls, &mut underruns_seen, rate);
+            let reader = returned.take().expect("listener returned the reader");
+            return Ok(Some((description.clone(), reader)));
+        }
         if let Some(err) = error_message(shared.error.load(Ordering::Acquire)) {
             return Err(Error::Output(err.into()));
         }
@@ -663,7 +740,7 @@ fn render(
             last_progress = Instant::now();
         }
         if shared.drained.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(None);
         }
         if shared.ended.load(Ordering::Acquire) && !draining && active {
             stream.flush(true)?;
