@@ -1424,6 +1424,7 @@ impl Playback for MockPlayback {
             state,
             position,
             duration,
+            disconnected_output: None,
             quality: None,
         })
     }

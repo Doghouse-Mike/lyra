@@ -84,8 +84,9 @@ pub(super) struct Found {
     sinks: RefCell<Vec<(u32, SinkProps)>>,
     nodes: RefCell<HashMap<u32, (Node, NodeListener)>>,
     cards: RefCell<HashMap<u32, CardProps>>,
-    /// (card id, route device index) of output ports reported unplugged.
-    unplugged: RefCell<HashSet<(u32, i32)>>,
+    ports: RefCell<Ports>,
+    playing: Cell<Option<u32>>,
+    on_loss: Option<Box<dyn Fn(String)>>,
     devices: RefCell<HashMap<u32, (Device, DeviceListener)>>,
     metadata: RefCell<HashMap<u32, (Metadata, MetadataListener)>>,
     default_sink: RefCell<Option<String>>,
@@ -143,7 +144,7 @@ pub fn output_devices() -> Result<Vec<OutputDevice>> {
         .clone()
         .or_else(|| found.configured_sink.borrow().clone());
     let cards = found.cards.borrow();
-    let unplugged = found.unplugged.borrow();
+    let unplugged = found.ports.borrow().unplugged();
     let sinks: Vec<SinkProps> = found
         .sinks
         .borrow()
@@ -151,7 +152,7 @@ pub fn output_devices() -> Result<Vec<OutputDevice>> {
         .map(|(_, s)| s.clone())
         .collect();
     let devices = describe(&sinks, &cards, &unplugged, default.as_deref());
-    drop((cards, unplugged));
+    drop(cards);
     // Drop proxies before the core they were created on.
     found.nodes.borrow_mut().clear();
     found.devices.borrow_mut().clear();
@@ -160,6 +161,43 @@ pub fn output_devices() -> Result<Vec<OutputDevice>> {
 }
 
 impl Found {
+    pub(super) fn watching(on_loss: impl Fn(String) + 'static) -> Self {
+        Self {
+            on_loss: Some(Box::new(on_loss)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn playing(&self, id: u32) {
+        self.playing.set(Some(id));
+    }
+
+    fn lost(&self, sink: &SinkProps, port: Option<&str>) {
+        if let Some(report) = &self.on_loss {
+            let cards = self.cards.borrow();
+            let card = sink.device_id.and_then(|id| cards.get(&id));
+            report(
+                port.map(str::to_owned)
+                    .unwrap_or_else(|| friendly_name(&with_card(sink, card), card)),
+            );
+        }
+    }
+
+    fn update_port(&self, card: u32, kind: ParamType, port: Port) {
+        let mut ports = self.ports.borrow_mut();
+        let playing = self.playing.get();
+        let sinks = self.sinks.borrow();
+        let sink = sinks
+            .iter()
+            .find(|(id, s)| Some(*id) == playing && s.device_id == Some(card));
+        let device = sink.and_then(|(_, s)| s.profile_device);
+        if let Some(lost) = ports.update(card, kind, port, device)
+            && let Some((_, sink)) = sink
+        {
+            self.lost(sink, lost.label.as_deref().filter(|_| lost.headphones));
+        }
+    }
+
     pub(super) fn selected(&self, target: Option<&str>) -> Option<u32> {
         let default = self.default_sink.borrow();
         let name = target.or(default.as_deref())?;
@@ -174,11 +212,19 @@ impl Found {
     }
 
     pub(super) fn remove(&self, id: u32) {
+        if self.playing.get() == Some(id)
+            && let Some((_, sink)) = self.sinks.borrow().iter().find(|(i, _)| *i == id)
+        {
+            self.lost(sink, None);
+        }
         self.sinks.borrow_mut().retain(|(i, _)| *i != id);
         self.nodes.borrow_mut().remove(&id);
         self.cards.borrow_mut().remove(&id);
-        self.devices.borrow_mut().remove(&id);
-        self.unplugged.borrow_mut().retain(|(card, _)| *card != id);
+        if self.devices.borrow_mut().remove(&id).is_some() {
+            let mut ports = self.ports.borrow_mut();
+            ports.all.retain(|(card, _), _| *card != id);
+            ports.active.retain(|(card, _), _| *card != id);
+        }
         if self.metadata.borrow_mut().remove(&id).is_some() {
             self.default_sink.take();
             self.configured_sink.take();
@@ -256,20 +302,18 @@ pub(super) fn on_global(
             let listener = device
                 .add_listener_local()
                 .param(move |_, kind, _, _, param| {
-                    if kind != ParamType::EnumRoute {
-                        return;
+                    if let Some(state) = state.upgrade()
+                        && let Some(port) = param.and_then(pod_value).and_then(|v| Port::parse(&v))
+                    {
+                        state.update_port(card, kind, port);
                     }
-                    let (Some(state), Some(value)) = (state.upgrade(), param.and_then(pod_value))
-                    else {
-                        return;
-                    };
-                    state
-                        .unplugged
-                        .borrow_mut()
-                        .extend(unplugged_outputs(&value).into_iter().map(|d| (card, d)));
                 })
                 .register();
-            device.enum_params(0, Some(ParamType::EnumRoute), 0, u32::MAX);
+            if found.on_loss.is_some() {
+                device.subscribe_params(&[ParamType::EnumRoute, ParamType::Route]);
+            } else {
+                device.enum_params(0, Some(ParamType::EnumRoute), 0, u32::MAX);
+            }
             found
                 .devices
                 .borrow_mut()
@@ -351,6 +395,9 @@ fn pod_value(pod: &Pod) -> Option<Value> {
 }
 
 // spa/param/route.h and spa/param/param.h.
+const ROUTE_INDEX: u32 = 1;
+const ROUTE_NAME: u32 = 4;
+const ROUTE_DESCRIPTION: u32 = 5;
 const ROUTE_DIRECTION: u32 = 2;
 const ROUTE_DEVICE: u32 = 3;
 const ROUTE_AVAILABLE: u32 = 7;
@@ -358,28 +405,125 @@ const ROUTE_DEVICES: u32 = 11;
 const DIRECTION_OUTPUT: u32 = 1;
 const AVAILABILITY_NO: u32 = 1;
 
-/// The route devices of an `EnumRoute` param that is an output port with nothing plugged in.
-fn unplugged_outputs(route: &Value) -> Vec<i32> {
-    let Value::Object(route) = route else {
-        return Vec::new();
-    };
-    let prop = |key| {
-        route
-            .properties
-            .iter()
-            .find(|p| p.key == key)
-            .map(|p| &p.value)
-    };
-    let output = matches!(prop(ROUTE_DIRECTION), Some(Value::Id(Id(DIRECTION_OUTPUT))));
-    let unplugged = matches!(prop(ROUTE_AVAILABLE), Some(Value::Id(Id(AVAILABILITY_NO))));
-    if !output || !unplugged {
-        return Vec::new();
+/// EnumRoute describes a port and the profile devices it serves. Route
+/// identifies which port is active for a specific profile device.
+#[derive(Clone, Debug, Default)]
+struct Port {
+    index: i32,
+    devices: Vec<i32>,
+    unplugged: bool,
+    headphones: bool,
+    label: Option<String>,
+}
+
+impl Port {
+    fn parse(route: &Value) -> Option<Self> {
+        let Value::Object(route) = route else {
+            return None;
+        };
+        let prop = |key| {
+            route
+                .properties
+                .iter()
+                .find(|p| p.key == key)
+                .map(|p| &p.value)
+        };
+        if !matches!(prop(ROUTE_DIRECTION), Some(Value::Id(Id(DIRECTION_OUTPUT)))) {
+            return None;
+        }
+        let Value::Int(index) = prop(ROUTE_INDEX)? else {
+            return None;
+        };
+        let devices = match (prop(ROUTE_DEVICE), prop(ROUTE_DEVICES)) {
+            (Some(Value::Int(device)), _) => vec![*device],
+            (_, Some(Value::ValueArray(ValueArray::Int(devices)))) => devices.clone(),
+            _ => return None,
+        };
+        let text = |key| match prop(key) {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+            _ => None,
+        };
+        let name = text(ROUTE_NAME);
+        let label = text(ROUTE_DESCRIPTION);
+        Some(Self {
+            index: *index,
+            devices,
+            unplugged: matches!(prop(ROUTE_AVAILABLE), Some(Value::Id(Id(AVAILABILITY_NO)))),
+            headphones: [name, label].into_iter().flatten().any(is_headphone_port),
+            label: label.map(str::to_owned),
+        })
     }
-    match (prop(ROUTE_DEVICES), prop(ROUTE_DEVICE)) {
-        (Some(Value::ValueArray(ValueArray::Int(devices))), _) => devices.clone(),
-        (_, Some(Value::Int(device))) => vec![*device],
-        _ => Vec::new(),
+}
+
+#[derive(Default)]
+struct Ports {
+    // (card, route index) and (card, profile device), respectively.
+    all: HashMap<(u32, i32), Port>,
+    active: HashMap<(u32, i32), Port>,
+}
+
+impl Ports {
+    /// A speaker and jack may share one profile device. An empty jack
+    /// doesn't make that whole device unavailable.
+    fn unplugged(&self) -> HashSet<(u32, i32)> {
+        let mut missing = HashSet::new();
+        for (&(card, _), port) in &self.all {
+            if port.unplugged {
+                missing.extend(port.devices.iter().map(|&d| (card, d)));
+            }
+        }
+        for (&(card, _), port) in &self.all {
+            if !port.unplugged {
+                for &device in &port.devices {
+                    missing.remove(&(card, device));
+                }
+            }
+        }
+        missing
     }
+
+    /// Return a loss only on a transition affecting the playing output.
+    /// The initial subscription and changes to inactive jacks are harmless.
+    fn update(
+        &mut self,
+        card: u32,
+        kind: ParamType,
+        port: Port,
+        playing: Option<i32>,
+    ) -> Option<Port> {
+        if kind == ParamType::EnumRoute {
+            let key = (card, port.index);
+            let old = self.all.insert(key, port);
+            let port = &self.all[&key];
+            let device = playing?;
+            if port.unplugged && port.devices.contains(&device) && old.is_some_and(|p| !p.unplugged)
+            {
+                let active = self.active.get(&(card, device));
+                if active.is_some_and(|p| p.index == port.index)
+                    || self.unplugged().contains(&(card, device))
+                {
+                    return Some(port.clone());
+                }
+            }
+        } else if kind == ParamType::Route {
+            let device = *port.devices.first()?;
+            let key = (card, device);
+            let old = self.active.insert(key, port)?;
+            let current = &self.active[&key];
+            if playing == Some(device)
+                && ((old.headphones && !current.headphones)
+                    || (!old.unplugged && current.unplugged))
+            {
+                return Some(old);
+            }
+        }
+        None
+    }
+}
+
+fn is_headphone_port(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("headphone") || name.contains("headset")
 }
 
 /// Names, kinds and availability for every sink, sorted by name.
@@ -453,10 +597,7 @@ fn kind(sink: &SinkProps) -> DeviceKind {
         DeviceKind::Bluetooth
     } else if port.contains("hdmi") || port.contains("displayport") {
         DeviceKind::Display
-    } else if matches!(form.as_str(), "headphone" | "headset")
-        || port.contains("headphone")
-        || port.contains("headset")
-    {
+    } else if matches!(form.as_str(), "headphone" | "headset") || is_headphone_port(&port) {
         DeviceKind::Headphones
     } else if lower(&sink.bus) == "usb" {
         DeviceKind::Usb
@@ -553,6 +694,13 @@ mod tests {
         })
     }
 
+    fn unplugged_outputs(route: &Value) -> Vec<i32> {
+        Port::parse(route)
+            .filter(|p| p.unplugged)
+            .map(|p| p.devices)
+            .unwrap_or_default()
+    }
+
     #[test]
     fn only_unplugged_output_routes_count() {
         assert_eq!(unplugged_outputs(&route(1, 1, vec![0, 2])), [0, 2]);
@@ -562,6 +710,105 @@ mod tests {
         // An unplugged microphone is not an output.
         assert!(unplugged_outputs(&route(0, 1, vec![4])).is_empty());
         assert!(unplugged_outputs(&Value::Int(3)).is_empty());
+    }
+
+    fn active(index: i32, device: i32, name: &str, description: &str) -> Port {
+        let mut value = route(DIRECTION_OUTPUT, 0, vec![]);
+        let Value::Object(obj) = &mut value else {
+            unreachable!()
+        };
+        obj.properties[0].value = Value::Int(index);
+        obj.properties.pop();
+        for (key, value) in [
+            (ROUTE_DEVICE, Value::Int(device)),
+            (ROUTE_NAME, Value::String(name.into())),
+            (ROUTE_DESCRIPTION, Value::String(description.into())),
+        ] {
+            obj.properties.push(Property {
+                key,
+                flags: PropertyFlags::empty(),
+                value,
+            });
+        }
+        Port::parse(&value).unwrap()
+    }
+
+    #[test]
+    fn headphone_to_speaker_on_the_playing_device_is_a_loss() {
+        let mut ports = Ports::default();
+        let jack = active(1, 6, "analog-output-headphones", "Headphones");
+        let speaker = active(2, 6, "analog-output-speaker", "Speaker");
+        let mut set = |port| ports.update(58, ParamType::Route, port, Some(6));
+        assert!(set(speaker.clone()).is_none());
+        assert!(set(jack.clone()).is_none());
+        assert!(set(jack).is_none());
+        assert!(set(active(3, 7, "headset", "Jack")).is_none());
+        assert!(set(active(4, 7, "other", "Speaker")).is_none());
+        let lost = set(speaker).unwrap();
+        assert_eq!(lost.label.as_deref(), Some("Headphones"));
+        assert!(active(5, 6, "analog-output-headset", "Jack").headphones);
+        assert!(active(6, 6, "port", "Headphones").headphones);
+    }
+
+    #[test]
+    fn only_newly_unavailable_playing_ports_pause() {
+        let mut ports = Ports::default();
+        let mut jack = active(1, 6, "analog-output-headphones", "Headphones");
+        let speaker = active(2, 6, "analog-output-speaker", "Speaker");
+        let mut set = |port| ports.update(58, ParamType::EnumRoute, port, Some(6));
+        jack.unplugged = true;
+        assert!(set(jack.clone()).is_none());
+        jack.unplugged = false;
+        assert!(set(jack.clone()).is_none());
+        jack.unplugged = true;
+        assert!(set(jack.clone()).is_some());
+        assert!(set(jack.clone()).is_none());
+        assert!(set(speaker.clone()).is_none());
+        jack.unplugged = false;
+        assert!(set(jack.clone()).is_none());
+        assert!(
+            ports
+                .update(58, ParamType::Route, speaker, Some(6))
+                .is_none()
+        );
+        jack.unplugged = true;
+        assert!(
+            ports
+                .update(58, ParamType::EnumRoute, jack.clone(), Some(6))
+                .is_none()
+        );
+        assert!(!ports.unplugged().contains(&(58, 6)));
+        jack.unplugged = false;
+        ports.update(58, ParamType::Route, jack.clone(), Some(6));
+        ports.update(58, ParamType::EnumRoute, jack.clone(), Some(6));
+        jack.unplugged = true;
+        assert!(
+            ports
+                .update(58, ParamType::EnumRoute, jack, Some(6))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn only_removing_the_playing_sink_reports_a_disconnect() {
+        let reason = Rc::new(RefCell::new(None));
+        let lost = reason.clone();
+        let found = Found::watching(move |name| *lost.borrow_mut() = Some(name));
+        let a = laptop("Headphones", "Headphones", 6);
+        let b = laptop("Speaker", "Speaker", 3);
+        let name = a.node_name.clone();
+        found.sinks.borrow_mut().extend([(42, a), (43, b)]);
+        assert_eq!(found.selected(None), None);
+        found.default_sink.replace(Some(name.clone()));
+        assert_eq!(found.selected(None), Some(42));
+        found.playing(42);
+        found.default_sink.take();
+        assert_eq!(found.selected(None), None);
+        assert_eq!(found.selected(Some(&name)), Some(42));
+        found.remove(43);
+        assert!(reason.borrow().is_none());
+        found.remove(42);
+        assert_eq!(reason.borrow().as_deref(), Some("Headphones"));
     }
 
     fn laptop(port: &str, nick: &str, profile_device: i32) -> SinkProps {

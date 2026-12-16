@@ -177,6 +177,7 @@ impl Opening {
             },
             position: self.offset,
             duration: self.duration,
+            disconnected_output: None,
             quality: Some(self.quality.clone()),
         }
     }
@@ -230,6 +231,11 @@ impl PlaybackState {
                     state,
                     position,
                     duration: c.duration,
+                    disconnected_output: if state == PlayerState::Paused {
+                        c.player.disconnected_output()
+                    } else {
+                        None
+                    },
                     quality: Some(c.quality()),
                 }
             }
@@ -406,7 +412,7 @@ impl NativePlayback {
         }
     }
 
-    /// Wake the UI to check status as soon as a new player's output drains.
+    /// Wake the UI to check status when output drains, fails or disconnects.
     pub fn set_end_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
         lock(&self.settings).end_waker = Some(Arc::new(wake));
     }
@@ -615,7 +621,7 @@ impl NativePlayback {
         }
         let wake = lock(&self.settings).end_waker.clone();
         let player = match Player::open_notifying(decoder, output, state.is_paused(), move || {
-            if let Some(wake) = wake {
+            if let Some(wake) = &wake {
                 wake();
             }
         }) {
@@ -1086,6 +1092,7 @@ impl NativePlayback {
                         state: PlayerState::Loading,
                         position: Duration::from_millis(start_ms),
                         duration: Duration::from_millis(track.duration_ms),
+                        disconnected_output: None,
                         quality: None,
                     },
                 },

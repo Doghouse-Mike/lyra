@@ -227,6 +227,67 @@ def check_move(binary, root):
         set_default("lyra.test")
 
 
+def make_headphones():
+    subprocess.run(["pw-cli", "create-node", "adapter", """{
+        factory.name = support.null-audio-sink
+        node.name = lyra.headphones
+        node.description = Headphones
+        media.class = Audio/Sink
+        object.linger = true
+        audio.position = [ FL FR ]
+    }"""], check=True, timeout=3, capture_output=True)
+    time.sleep(0.1)
+    return node("lyra.headphones")["id"]
+
+
+def check_disconnect(controls, root, explicit, reconnect=False):
+    path = root / "disconnect.wav"
+    write_wav(path, 48000, [(123456 << 8, -123456 << 8)] * 96000)
+    headphones = make_headphones()
+    args = ("--target", "lyra.headphones") if explicit else ()
+    if not explicit:
+        set_default("lyra.headphones")
+    monitor = root / "fallback.pcm"
+    with monitor.open("wb") as output, process(
+        "pw-record", "--target", "lyra.test", "--raw", "--format", "s32",
+        "--channels", "2", "--rate", "48000", "-P",
+        "{ stream.capture.sink = true }", "-", stdout=output
+    ) as recorder, process(
+        controls, *args, "--at", "1.6", "resume", path, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True
+    ) as player:
+        links = subprocess.check_output(["pw-link", "-l"], text=True, timeout=3)
+        if not all(f"lyra.audio:output_{ch}\n  |-> lyra.headphones:playback_{ch}" in links
+                   for ch in ("FL", "FR")):
+            raise RuntimeError(f"headphones not playing: {links}")
+        subprocess.run(["pw-cli", "destroy", str(headphones)], check=True, timeout=3)
+        time.sleep(0.45)
+        if player.poll() is not None:
+            raise RuntimeError(f"player exited on disconnect: {player.communicate()}")
+        recorder.terminate()
+        recorder.wait(timeout=3)
+        pcm = monitor.read_bytes()
+        if not pcm or any(pcm):
+            raise RuntimeError(f"expected only silence on fallback, {len(pcm)} bytes captured")
+        if reconnect:
+            headphones = make_headphones()
+        time.sleep(0.85)
+        stereo_route("lyra.headphones" if reconnect else "lyra.test")
+        out, error = player.communicate(timeout=5)
+        paused = [int(line.split()[-1]) for line in out.splitlines() if line.startswith("state Paused")]
+        if (player.returncode or len(paused) != 1 or not 0 < paused[0] < 96000
+                or "disconnected Headphones" not in out or "Failed" in out
+                or f"action resume at {paused[0]}" not in out or "frames 96000" not in out
+                or ("not connected" in error) != (explicit and not reconnect)):
+            raise RuntimeError(f"disconnect: {out} {error}")
+        dest = "reconnected headphones" if reconnect else "default"
+        print(f"{args or 'default'}: paused at {paused[0]} on disconnect, fallback silent, "
+              f"resumed on {dest}, all 96000 frames submitted")
+    if reconnect:
+        subprocess.run(["pw-cli", "destroy", str(headphones)], check=True, timeout=3)
+    set_default("lyra.test")
+
+
 def check_no_default(binary, root):
     path = root / "no-default.wav"
     write_wav(path, 48000, [(123456, -123456)] * 48000)
@@ -316,5 +377,8 @@ context.objects = [
             check_move(sys.argv[1], root)
             if len(sys.argv) > 2:
                 check_controls(sys.argv[2], root)
+                check_disconnect(sys.argv[2], root, explicit=False)
+                check_disconnect(sys.argv[2], root, explicit=True)
+                check_disconnect(sys.argv[2], root, explicit=True, reconnect=True)
             check_no_default(sys.argv[1], root)
         check_fixed_rate(sys.argv[1], root)

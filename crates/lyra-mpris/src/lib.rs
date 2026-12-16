@@ -191,6 +191,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(10),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: Some(lossless_quality()),
         };
 
@@ -229,6 +230,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(10),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: Some(lossless_quality()),
         };
 
@@ -322,6 +324,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::ZERO,
             duration: Duration::from_millis(next_track.duration_ms),
+            disconnected_output: None,
             quality: Some(lossless_quality()),
         };
         let d8 = snap.apply_update(Some(&next_track), &next_status, 0.8, true, true, t8);
@@ -341,6 +344,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(300),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: None,
         };
         snap.apply_update(Some(&track), &status, 1.0, false, false, t0);
@@ -384,6 +388,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(10),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: None,
         };
         snap.apply_update(Some(&track), &playing, 1.0, false, false, t0);
@@ -435,6 +440,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(10),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: None,
         };
         snap.apply_update(Some(&track), &status, 1.0, false, false, Instant::now());
@@ -466,6 +472,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(10),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: None,
         };
         snap.apply_update(Some(&track), &playing, 0.8, false, false, t0);
@@ -516,6 +523,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(30),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: None,
         };
         snap.apply_update(Some(&track), &playing, 1.0, false, false, t0);
@@ -574,6 +582,7 @@ mod tests {
             state: PlayerState::Playing,
             position: Duration::from_secs(5),
             duration: Duration::from_millis(track.duration_ms),
+            disconnected_output: None,
             quality: Some(aac_quality()),
         };
 

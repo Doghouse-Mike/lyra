@@ -107,7 +107,7 @@ pub enum PlayerState {
     /// Buffering and connecting; nothing has reached PipeWire yet.
     Starting,
     Playing,
-    /// Paused by [`Player::pause`] (also while still starting).
+    /// Paused by the user or because the playing output disappeared.
     Paused,
     /// The workers ended without error: the track drained to the device, or
     /// [`Player::stop`] was called.
@@ -120,11 +120,13 @@ const FINISHED: u8 = 1;
 const FAILED: u8 = 2;
 
 /// Shared between the handle, the PipeWire thread and the decode thread.
-/// Every setter is lock-free except the equalizer, whose short-lived lock is
-/// only taken off the audio path when its version changes.
+/// Locks for settings and disconnects are only taken off the realtime thread.
 struct Controls {
     paused: AtomicBool,
+    disconnected: Mutex<Option<String>>,
+    notify: Box<dyn Fn() + Send + Sync>,
     stopped: AtomicBool,
+    waiting: AtomicBool,
     submitted: AtomicU64,
     /// f32 bits of the volume slider.
     volume: AtomicU32,
@@ -142,7 +144,10 @@ impl Controls {
     fn new(output: &Output) -> Self {
         Self {
             paused: AtomicBool::new(false),
+            disconnected: Mutex::new(None),
+            notify: Box::new(|| {}),
             stopped: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
             submitted: AtomicU64::new(0),
             volume: AtomicU32::new(volume::slider(output.volume).unwrap_or(1.0).to_bits()),
             equalizer: Mutex::new(output.equalizer),
@@ -216,16 +221,19 @@ impl Player {
     }
 
     /// Like [`Self::open_decoder_with_pause`], notifying the caller when the
-    /// output worker finishes naturally or fails. The callback runs off the
+    /// output worker pauses on device loss, finishes naturally or fails. The callback runs off the
     /// realtime thread, after publishing the outcome. It must not join the player.
     pub fn open_notifying(
         decoder: Decoder,
         output: Output,
         paused: bool,
-        notify: impl FnOnce() + Send + 'static,
+        notify: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
         let format = decoder.format();
-        let controls = Arc::new(Controls::new(&output));
+        let controls = Arc::new(Controls {
+            notify: Box::new(notify),
+            ..Controls::new(&output)
+        });
         controls.paused.store(paused, Ordering::Relaxed);
         controls.rate.store(format.rate, Ordering::Relaxed);
         let state = controls.clone();
@@ -235,7 +243,7 @@ impl Player {
                 let result = output::play(decoder, output, &state);
                 state.finish(&result);
                 if !state.stopped.load(Ordering::Acquire) {
-                    notify();
+                    (state.notify)();
                 }
                 result
             })?;
@@ -250,8 +258,26 @@ impl Player {
         self.controls.paused.store(true, Ordering::Release);
     }
 
+    /// The description of the lost output until the user resumes playback.
+    pub fn disconnected_output(&self) -> Option<String> {
+        self.controls
+            .disconnected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn resume(&self) {
+        let mut reason = self
+            .controls
+            .disconnected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *reason = None;
         self.controls.paused.store(false, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -260,6 +286,9 @@ impl Player {
 
     pub fn stop(&self) {
         self.controls.stopped.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
     }
 
     /// Whether a stop was requested, even if the workers are still exiting.
@@ -335,7 +364,13 @@ impl Player {
         }
     }
 
+    /// Consume the controls. On output loss there is no one left to resume,
+    /// so return the number of frames submitted before the pause.
     pub fn wait(mut self) -> Result<u64> {
+        self.controls.waiting.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         self.join()?;
         Ok(self.submitted_frames())
     }
