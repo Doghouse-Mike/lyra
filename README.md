@@ -12,7 +12,7 @@
 [![Platform](https://img.shields.io/badge/Linux-x86__64-1f2937?style=for-the-badge)](#install)
 
 [Install](#install) · [Getting Started](#getting-started) · [Features](#features) ·
-[Screenshots](#screenshots) · [FAQ](#faq) · [For Developers](#for-developers)
+[Screenshots](#screenshots) · [Roadmap](#roadmap) · [FAQ](#faq) · [For Developers](#for-developers)
 
 <br />
 
@@ -28,7 +28,7 @@
 
 **Lyra** is a native desktop app for Apple Music on Linux. It plays Lossless and Hi-Res
 Lossless audio up to **24-bit / 192 kHz** directly to PipeWire, with synchronized
-word-by-word lyrics, offline downloads, and a smooth GPU-accelerated interface — no
+word-by-word lyrics, downloads, and a smooth GPU-accelerated interface — no
 browser wrapper, no Electron, and no complicated setup.
 
 > [!IMPORTANT]
@@ -82,8 +82,9 @@ curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash
   Search, Artists, Albums, Songs, Made for You, Favorite Songs, and manage playlists.
 - **Live Word-by-Word Lyrics** — Real-time synchronized lyrics in both a side drawer and a
   full-screen Now Playing view with dynamic album-art colours.
-- **Smart Quality & Offline Downloads** — Automatically adapts to slow connections without
+- **Smart Quality & Downloads** — Automatically adapts to slow connections without
   stalling, preloads the next track, caches streams, and lets you download tracks and albums.
+  Playing a download still needs a connection so Apple Music can authorize it.
 - **Desktop Native** — Media keys and lock-screen controls (MPRIS2), system tray controls,
   desktop track notifications, 10-band equalizer with presets, and optional Last.fm scrobbling.
 
@@ -111,6 +112,40 @@ curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash
     </td>
   </tr>
 </table>
+
+## Roadmap
+
+These features are planned. None of them has a release date yet, and the order may
+change. To suggest a feature, or to ask for one of these sooner, open a
+[feature request](https://github.com/vekhyat/lyra/issues/new?template=feature_request.yml).
+
+### Playback and sound
+
+- [ ] Dolby Atmos playback for tracks that offer it.
+- [ ] True gapless playback, so live albums, DJ mixes and classical works play with no
+  silence between tracks.
+- [ ] Crossfade between songs, with an adjustable length.
+- [ ] AutoMix, which blends the end of one song into the start of the next.
+- [ ] Loudness normalisation, so every track plays at a similar volume.
+
+### Listening and discovery
+
+- [ ] Better recommendations for autoplay and suggestions.
+- [ ] A sing-along mode that lowers the vocals so you can sing to the synced lyrics.
+- [ ] Discord Rich Presence, which shows the song you're playing on your Discord profile.
+- [ ] Scrobbling to more services. Last.fm scrobbling already works.
+
+### Offline and platforms
+
+- [ ] Playing downloads with no network connection at all.
+- [ ] A command-line mode for browsing and controlling playback from a terminal, with no
+  window.
+- [ ] A Windows app.
+
+### Customisation and security
+
+- [ ] Custom themes and accent colours, in addition to the Light, Dark and System themes.
+- [ ] A full security review of the app.
 
 ## FAQ
 
