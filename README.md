@@ -4,15 +4,15 @@
 
 # Lyra
 
-**A native Apple Music app for Linux — fast, clean, and Hi-Res Lossless.**
+**A native Apple Music app for Linux that plays Hi-Res Lossless audio.**
 
 [![Latest Release](https://img.shields.io/github/v/release/vekhyat/lyra?style=for-the-badge&color=FA233B&label=Download)](https://github.com/vekhyat/lyra/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/vekhyat/lyra/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/vekhyat/lyra/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=for-the-badge)](LICENSE)
 [![Platform](https://img.shields.io/badge/Linux-x86__64-1f2937?style=for-the-badge)](#install)
 
-[Install](#install) · [Getting Started](#getting-started) · [Features](#features) ·
-[Screenshots](#screenshots) · [Roadmap](#roadmap) · [FAQ](#faq) · [For Developers](#for-developers)
+[Install](#install) · [Getting started](#getting-started) · [Features](#features) ·
+[Screenshots](#screenshots) · [Roadmap](#roadmap) · [FAQ](#faq) · [For developers](#for-developers)
 
 <br />
 
@@ -26,67 +26,83 @@
 
 ---
 
-**Lyra** is a native desktop app for Apple Music on Linux. It plays Lossless and Hi-Res
-Lossless audio up to **24-bit / 192 kHz** directly to PipeWire, with synchronized
-word-by-word lyrics, downloads, and a smooth GPU-accelerated interface — no
-browser wrapper, no Electron, and no complicated setup.
+Lyra is a desktop app for Apple Music on Linux. It plays Lossless and Hi-Res Lossless
+audio at up to 24-bit/192 kHz straight to PipeWire. It shows word-by-word lyrics in sync
+with the song, downloads songs, albums and playlists, and draws its interface on the GPU.
+Lyra is a native Rust program, not a website in a browser wrapper or an Electron app.
 
 > [!IMPORTANT]
-> Lyra is an independent, unofficial client and is not affiliated with or endorsed by
-> Apple Inc. An active Apple Music subscription is required to stream music. Lyra is
-> provided "as is", without warranty.
+> Lyra is an independent, unofficial client. Apple Inc. does not make, support or
+> endorse it. You need an active Apple Music subscription to stream music. Lyra comes
+> with no warranty.
 
 ## Install
 
-Works on any modern Linux `x86_64` desktop with PipeWire (Ubuntu 24.04+, Fedora, Arch,
-Linux Mint, Pop!_OS, and more).
+Lyra runs on 64-bit x86 Linux desktops that use PipeWire, such as Ubuntu 24.04 or later,
+Fedora, Arch, Linux Mint and Pop!_OS.
 
-### Option 1: One-Line Install (Recommended)
+### One-line install
 
-Open a terminal, paste this command, and press Enter. It downloads the latest verified
-release, installs Lyra into your home folder, and adds **Lyra** to your application menu:
+This is the recommended way to install Lyra. Open a terminal, paste this command and
+press Enter.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash
 ```
 
-Lyra updates itself: when a new release is out, **Settings → Software update** downloads it, checks it against the release's SHA256SUMS and puts it in place (AppImage or one-line install). Running the install command again also updates. To uninstall (keeps your account and settings safe):
+The installer downloads the latest release and checks it against the release's
+SHA256SUMS file. It then installs Lyra in your home folder and adds it to your
+application menu.
+
+Lyra can update itself. When a new release is out, open Settings and go to Software
+update. Lyra downloads the release, checks it against SHA256SUMS and replaces the
+installed copy. This works for the one-line install and for the AppImage. Running the
+install command again also updates Lyra.
+
+To uninstall Lyra, run the command below. It leaves your account and settings in
+`~/.config/lyra`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash -s -- --uninstall
 ```
 
-### Option 2: AppImage (No Terminal Needed)
+### AppImage
 
-1. Go to the [**Latest Release**](https://github.com/vekhyat/lyra/releases/latest) page
-   and download **`Lyra-...-x86_64.AppImage`**.
-2. Right-click the downloaded file → **Properties** → turn on **Executable as Program**
-   (or *Allow executing file as program*).
-3. Double-click the file to open Lyra. *(No `libfuse2` required.)*
+The AppImage needs no terminal.
 
-## Getting Started
+1. Download `Lyra-<version>-x86_64.AppImage` from the
+   [latest release](https://github.com/vekhyat/lyra/releases/latest) page.
+2. Right-click the file, open Properties and turn on Executable as Program. Some file
+   managers call this setting Allow executing file as program.
+3. Double-click the file to open Lyra. You don't need to install `libfuse2`.
 
-1. **Launch Lyra** from your application menu (or double-click the AppImage).
-2. **First-run setup (~10 seconds):** On your very first launch, Lyra automatically downloads
-   and verifies the audio playback libraries (~65 MB) with a live progress bar — no extra steps needed.
-3. **Sign in:** Open **Settings → Apple Music**, enter your Apple ID and password (plus the
-   6-digit code from your Apple device if prompted), and start listening!
+## Getting started
+
+1. Open Lyra from your application menu, or double-click the AppImage.
+2. On the first launch, Lyra downloads the audio playback libraries, about 65 MB, and
+   checks them. A progress bar shows the download, which takes about 10 seconds.
+3. Open Settings, go to Apple Music and sign in with your Apple ID and password. If
+   Apple asks for a code, enter the 6-digit code from your Apple device.
 
 ## Features
 
-- **Hi-Res Lossless Audio** — Streams up to 24-bit/192 kHz ALAC directly to PipeWire with
-  a built-in audio output picker and optional exclusive DAC mode.
-- **Smooth Native Interface** — GPU-rendered Wayland & X11 app with Light, Dark, and System
-  themes, compact MiniPlayer modes, and reduced-motion / reduced-transparency options.
-- **Complete Apple Music Library** — Browse Home, New, Radio (including live stations),
-  Search, Artists, Albums, Songs, Made for You, Favorite Songs, and manage playlists.
-- **Live Word-by-Word Lyrics** — Real-time synchronized lyrics in both a side drawer and a
-  full-screen Now Playing view with dynamic album-art colours.
-- **Smart Quality & Downloads** — Automatically adapts to slow connections without
-  stalling, preloads the next track, caches streams, and lets you download tracks and albums.
-  Playing a download still needs a connection so Apple Music can authorize it.
-- **Desktop Native** — Media keys and lock-screen controls (MPRIS2), system tray controls,
-  desktop track notifications, 10-band equalizer with presets, and optional Last.fm scrobbling.
+- Lyra streams ALAC at up to 24-bit/192 kHz straight to PipeWire. You can choose the
+  audio output in Settings.
+- The interface runs natively on Wayland and X11 and draws on the GPU. It has Light,
+  Dark and System themes, compact MiniPlayer modes, and settings that reduce motion and
+  transparency.
+- You can browse Home, New, Radio with live stations, Search, Artists, Albums, Songs,
+  Made for You and Favorite Songs, and you can create and edit playlists.
+- Word-by-word lyrics follow the song in a side drawer or in the full-screen Now Playing
+  view. The full-screen view takes its colours from the album art.
+- On a slow connection, Lyra switches to a lower stream quality instead of stopping, and
+  it switches back when the connection recovers. It loads the next track in advance and
+  caches streams on disk.
+- You can download songs, albums and playlists. Playing a download still needs a network
+  connection, because Apple Music authorizes each play.
+- Media keys and lock-screen controls work through MPRIS2. Lyra also has tray controls,
+  track notifications, a 10-band equalizer with presets, and optional Last.fm
+  scrobbling.
 
 ## Screenshots
 
@@ -94,17 +110,17 @@ curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash
   <tr>
     <td width="50%">
       <img src="assets/screenshots/now-playing.png" alt="Full-screen Now Playing with synced word-by-word lyrics" />
-      <p align="center"><sub>Full-screen Now Playing with synchronized word-by-word lyrics</sub></p>
+      <p align="center"><sub>Full-screen Now Playing with word-by-word lyrics</sub></p>
     </td>
     <td width="50%">
       <img src="assets/screenshots/lyrics-drawer.png" alt="Album view with Hi-Res Lossless badge and live lyrics drawer" />
-      <p align="center"><sub>Album view with Hi-Res Lossless metadata and live lyrics drawer</sub></p>
+      <p align="center"><sub>Album view with the Hi-Res Lossless format and the lyrics drawer</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="assets/screenshots/equalizer.png" alt="Settings and 10-band equalizer" />
-      <p align="center"><sub>Settings and 10-band equalizer</sub></p>
+      <p align="center"><sub>Settings and the 10-band equalizer</sub></p>
     </td>
     <td width="50%">
       <img src="assets/screenshots/home-light.png" alt="Light theme" />
@@ -150,51 +166,55 @@ change. To suggest a feature, or to ask for one of these sooner, open a
 ## FAQ
 
 <details>
-<summary><strong>Why does Lyra download ~65 MB on first launch?</strong></summary>
+<summary><strong>Why does Lyra download about 65 MB on first launch?</strong></summary>
 
-Apple Music lossless streams are decrypted by Apple's Android FairPlay libraries, which
-Lyra cannot legally bundle in its release downloads. On first launch, Lyra fetches them
-automatically from the commit-pinned source in [`android/fairplay-libs.lock`](android/fairplay-libs.lock),
-verifies every file's SHA-256 checksum, and saves them to `~/.config/lyra/fairplay/rootfs/system/lib64`.
-You can also repair them anytime by running `~/.local/lib/lyra/fetch-fairplay-libs.sh`.
+Lyra decrypts Apple Music streams with Apple's Android FairPlay libraries. Lyra can't
+legally include those libraries in its release downloads. On the first launch it
+downloads them from the commit pinned in
+[`android/fairplay-libs.lock`](android/fairplay-libs.lock), checks each file's SHA-256
+checksum and saves the files to `~/.config/lyra/fairplay/rootfs/system/lib64`. To repair
+them later, run `~/.local/lib/lyra/fetch-fairplay-libs.sh`.
 
 </details>
 
 <details>
-<summary><strong>Where are my login and settings stored?</strong></summary>
+<summary><strong>Where does Lyra store my login and settings?</strong></summary>
 
-- Library credentials are saved in your system keyring (Secret Service), falling back to
-  `~/.config/lyra/credentials.json` with owner-only (`0600`) permissions.
-- Your Apple Music playback session lives in `~/.config/lyra/fairplay/files`.
+- Lyra saves your library credentials in the system keyring through the Secret Service
+  API. Without a keyring, it saves them to `~/.config/lyra/credentials.json` with mode
+  `0600`, so only your user can read the file.
+- Lyra keeps your Apple Music playback session in `~/.config/lyra/fairplay/files`.
 - Uninstalling Lyra never deletes `~/.config/lyra`.
 
 </details>
 
 <details>
-<summary><strong>How do I verify Hi-Res sample rates reaching my DAC?</strong></summary>
+<summary><strong>How do I check the sample rate that reaches my DAC?</strong></summary>
 
-Run `pw-top` while playing a lossless track to compare Lyra's stream format against your
-audio sink, or inspect `/proc/asound/card*/pcm*p/sub*/hw_params` for a USB DAC. Another
-app playing on the same shared output can hold PipeWire at a different rate unless
-exclusive mode is enabled.
+While a lossless track plays, run `pw-top` and compare Lyra's stream format with the
+format of your audio sink. For a USB DAC, you can also read
+`/proc/asound/card*/pcm*p/sub*/hw_params`. If another app plays on the same output,
+PipeWire may keep that app's sample rate. The standalone `lyra-audio` tool can request
+an exclusive link to the device with `--exclusive`. The Lyra app has no exclusive mode
+yet.
 
 </details>
 
 ---
 
-## For Developers
+## For developers
 
-Lyra is written in Rust (Edition 2024) using [Rune](https://github.com/anomalyco/rune) for
-GPU UI rendering, [Symphonia](https://github.com/pdeljanov/Symphonia) for ALAC/AAC decoding,
-[PipeWire](https://pipewire.org) for native audio output, and
-[libhybris](https://github.com/libhybris/libhybris) to drive Apple's Android FairPlay
-libraries in-process.
+Lyra is written in Rust, edition 2024. It uses [Rune](https://github.com/anomalyco/rune)
+to draw the UI on the GPU, [Symphonia](https://github.com/pdeljanov/Symphonia) to decode
+ALAC and AAC, and [PipeWire](https://pipewire.org) for audio output. It uses
+[libhybris](https://github.com/libhybris/libhybris) to run Apple's Android FairPlay
+libraries inside the Lyra process.
 
 <details>
-<summary><strong>Building from source (Ubuntu/Debian, Arch, Fedora)</strong></summary>
+<summary><strong>Building from source on Ubuntu, Debian, Arch and Fedora</strong></summary>
 
-Install the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and your
-distro's native libraries:
+Install the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml), then
+install your distribution's native libraries.
 
 ```bash
 # Ubuntu / Debian
@@ -212,7 +232,7 @@ sudo dnf install gcc gcc-c++ make pkg-config \
   vulkan-loader-devel fontconfig-devel
 ```
 
-Clone and build:
+Clone the repository and build it.
 
 ```bash
 git clone https://github.com/vekhyat/lyra.git
@@ -226,13 +246,13 @@ make dev       # run on offline mock data (no Apple account needed)
 make clean     # remove build output (scripts/clean.sh --all also cleans target/)
 ```
 
-Run `scripts/lint.sh` to check C formatting, `rustfmt`, `clippy -D warnings`, and shell
-syntax before opening a PR.
+Before you open a pull request, run `scripts/lint.sh`. It checks C formatting,
+`rustfmt`, `clippy -D warnings` and shell syntax.
 
 </details>
 
 <details>
-<summary><strong>Workspace architecture</strong></summary>
+<summary><strong>Workspace layout</strong></summary>
 
 ```text
 crates/
@@ -251,16 +271,17 @@ scripts/          Build, packaging, installation, FairPlay setup, and lint scrip
 install.sh        One-line release installer for end users
 ```
 
-See [`crates/README.md`](crates/README.md) and
-[`crates/lyra-audio/README.md`](crates/lyra-audio/README.md) for crate contracts and the
-standalone audio CLI.
+[`crates/README.md`](crates/README.md) describes what each crate provides.
+[`crates/lyra-audio/README.md`](crates/lyra-audio/README.md) documents the standalone
+audio CLI.
 
 </details>
 
-### Contributing, Security & License
+### Contributing, security and license
 
-- Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
-- Report security issues privately via [SECURITY.md](SECURITY.md).
-- Release notes live in [CHANGELOG.md](CHANGELOG.md).
-- Licensed under the [MIT License](LICENSE). `android/libhybris-core.so` and
-  `android/hybris-linker/q.so` are Apache-2.0 ([`android/NOTICE`](android/NOTICE)).
+- To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
+- To report a security issue privately, follow [SECURITY.md](SECURITY.md).
+- Release notes are in [CHANGELOG.md](CHANGELOG.md).
+- Lyra uses the [MIT License](LICENSE). `android/libhybris-core.so` and
+  `android/hybris-linker/q.so` use the Apache-2.0 license, as
+  [`android/NOTICE`](android/NOTICE) explains.
