@@ -135,16 +135,22 @@ struct Timed<K, V> {
 struct CatalogCache {
     genres: Option<Timed<(String, String), Vec<Genre>>>,
     station_genres: Option<Timed<String, Vec<StationGenre>>>,
+    recommendations_epoch: u64,
     recommendations: Option<Timed<(String, String), Vec<serde_json::Value>>>,
     artist_albums: Vec<Timed<(String, String), Vec<Album>>>,
     lyrics: Vec<Timed<(String, String), Lyrics>>,
 }
 
 impl CatalogCache {
+    fn invalidate_recommendations(&mut self) {
+        self.recommendations_epoch = self.recommendations_epoch.wrapping_add(1);
+        self.recommendations = None;
+    }
+
     fn clear(&mut self) {
         self.genres = None;
         self.station_genres = None;
-        self.recommendations = None;
+        self.invalidate_recommendations();
         self.artist_albums.clear();
         self.lyrics.clear();
     }
@@ -522,8 +528,13 @@ impl AppleMusic {
         }
     }
 
-    fn cache_recommendations(&self, sf: &str, tag: &str, recs: &[serde_json::Value]) {
-        lock_cache(&self.inner.cache).recommendations = Some(Timed {
+    fn cache_recommendations(&self, epoch: u64, sf: &str, tag: &str, recs: &[serde_json::Value]) {
+        let mut cache = lock_cache(&self.inner.cache);
+        // A request started before a successful play report may finish after it.
+        if cache.recommendations_epoch != epoch {
+            return;
+        }
+        cache.recommendations = Some(Timed {
             key: (sf.to_string(), tag.to_string()),
             value: recs.to_vec(),
             at: Instant::now(),
@@ -769,6 +780,7 @@ impl AppleMusic {
     /// Loads, deduplicates, and expands `/v1/me/recommendations`, caching the result
     /// briefly so Home → Made for You reuses the exact same recommendation tree.
     fn load_recommendations(&self) -> lyra_core::Result<Vec<serde_json::Value>> {
+        let epoch = lock_cache(&self.inner.cache).recommendations_epoch;
         let sf = self.storefront()?;
         let tag = self.locale_tag()?;
         if let Some(cached) = self.cached_recommendations(&sf, &tag) {
@@ -782,7 +794,7 @@ impl AppleMusic {
         map::dedupe_recommendations(&mut recs);
         self.expand_recommendations_parallel(&mut recs)?;
         if !recs.is_empty() {
-            self.cache_recommendations(&sf, &tag, &recs);
+            self.cache_recommendations(epoch, &sf, &tag, &recs);
         }
         Ok(recs)
     }

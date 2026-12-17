@@ -236,6 +236,7 @@ pub struct Lyra {
     play_tracker: lyra_core::play::PlayTracker,
     #[cfg(feature = "real")]
     history: Option<lyra_apple::activity::History>,
+    home_request: u64,
     pub autoplay: bool,
     pub recommendations: autoplay::Recommendations,
     /// Why a station did not start, shown on Radio and the playbar.
@@ -370,6 +371,7 @@ impl Lyra {
             play_tracker: Default::default(),
             #[cfg(feature = "real")]
             history: be.history(),
+            home_request: 0,
             be,
             handle: None,
             mpris: None,
@@ -619,6 +621,9 @@ impl Lyra {
 
     pub fn go(&mut self, page: Page) {
         if page == self.page {
+            if page == Page::Home {
+                self.load_home();
+            }
             return;
         }
         self.note_search_in_use();

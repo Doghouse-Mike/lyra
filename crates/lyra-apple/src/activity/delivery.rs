@@ -251,7 +251,7 @@ fn run(
                     continue;
                 }
                 if queue.complete(&ids, status, now_ms()) {
-                    crate::lock_cache(&apple.inner.cache).recommendations = None;
+                    crate::lock_cache(&apple.inner.cache).invalidate_recommendations();
                     state.refresh.store(true, Ordering::Release);
                 } else {
                     log::warn!("Apple Music play activity submission failed (HTTP {status:?})");
@@ -465,7 +465,7 @@ mod tests {
         saved.save(&path).unwrap();
 
         let (mut history, listener, client) = fixture(path.clone());
-        client.cache_recommendations("us", "en", &[json!({})]);
+        client.cache_recommendations(0, "us", "en", &[json!({})]);
         history.configure(true, &apple.credentials());
         let (mut stream, retry) = request(&listener, "fake-listener");
         assert_eq!(
@@ -476,6 +476,8 @@ mod tests {
             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             .unwrap();
         wait_for(|| history.take_home_refresh());
+        assert!(client.cached_recommendations("us", "en").is_none());
+        client.cache_recommendations(0, "us", "en", &[json!({})]);
         assert!(client.cached_recommendations("us", "en").is_none());
         assert!(!history.take_home_refresh());
         drop(history);
