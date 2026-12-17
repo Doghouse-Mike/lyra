@@ -59,7 +59,12 @@ impl Lyra {
             self.create_station_from_artist(&artist);
             return;
         }
-        if let Some(song) = album.tracks.first().map(|track| track.id.clone()) {
+        if let Some(song) = album
+            .tracks
+            .iter()
+            .find(|track| track.playable())
+            .map(|track| track.id.clone())
+        {
             self.create_station_from_song(&song);
         }
     }
@@ -204,7 +209,11 @@ impl Lyra {
                 self.want_art(track.artwork.as_ref(), crate::art::SMALL);
             }
             self.queue.play_last(tracks);
-            self.prefetch();
+            if self.status.state == lyra_core::PlayerState::Ended && self.now.is_none() {
+                self.next();
+            } else {
+                self.prefetch();
+            }
         }
         true
     }
@@ -252,6 +261,57 @@ mod tests {
         app.sync = true;
         assert!(app.station_loading(id));
         app.station_seq
+    }
+
+    #[test]
+    fn station_skips_disabled_entries_but_counts_them_for_pagination() {
+        use lyra_core::{Availability, Track};
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        let blocked = Track {
+            id: "x".into(),
+            availability: Availability::Unavailable,
+            ..Default::default()
+        };
+        let page = |tracks| StationTracks {
+            tracks,
+            has_more: true,
+        };
+        app.activate_station(Station::default(), page(vec![blocked.clone()]));
+        assert!(app.queue.station().is_none());
+        assert!(app.station_notice.is_some());
+        let song = |id: &str| Track {
+            id: id.into(),
+            ..Default::default()
+        };
+        app.activate_station(Station::default(), page(vec![blocked.clone(), song("1")]));
+        assert_eq!(app.queue.current().unwrap().id, "1");
+        let session = app.queue.station_mut().unwrap();
+        session.loading = true;
+        let generation = session.generation;
+        app.apply_station_refill(generation, Ok(page(vec![blocked, song("2")])));
+        assert_eq!(app.queue.station().unwrap().next_offset, 4);
+        assert_eq!(app.queue.next().unwrap().id, "2");
+    }
+
+    #[test]
+    fn late_station_refill_advances_after_a_catalog_rejection() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        let page = |id: &str| StationTracks {
+            tracks: vec![lyra_core::Track {
+                id: id.into(),
+                ..Default::default()
+            }],
+            has_more: false,
+        };
+        app.activate_station(Station::default(), page("gone"));
+        let session = app.queue.station_mut().unwrap();
+        session.loading = true;
+        let generation = session.generation;
+        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::NotFound));
+        app.apply_station_refill(generation, Ok(page("ready")));
+        assert_eq!(app.now.unwrap().id, "ready");
     }
 
     #[test]

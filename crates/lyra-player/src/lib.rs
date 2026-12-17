@@ -939,6 +939,7 @@ fn stream_err(e: lyra_stream::Error) -> Error {
     match e {
         lyra_stream::Error::Status(401 | 403) => Error::Unauthorized,
         lyra_stream::Error::DownloadKey => Error::DownloadKey,
+        lyra_stream::Error::SongUnavailable(_) => Error::NotFound,
         lyra_stream::Error::Unavailable(m) => Error::Engine(m),
         e => Error::Engine(e.to_string()),
     }
@@ -1114,7 +1115,7 @@ impl NativePlayback {
                     Ok(t) => (want, t),
                     Err(e)
                         if want != Want::Aac
-                            && !matches!(e, Error::Unauthorized)
+                            && !matches!(e, Error::Unauthorized | Error::NotFound)
                             && !abandoned.load(Ordering::Acquire) =>
                     {
                         log::info!("lossless unavailable for {id} ({e}); playing AAC");
@@ -1484,6 +1485,18 @@ mod tests {
         );
         assert!(matches!(result, Err(Error::Unauthorized)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn missing_catalog_song_does_not_retry_as_aac() {
+        let playback = NativePlayback::with_account(None);
+        let result = playback.play_resolving(&song(), QualityPref::Lossless, 0, |_, _, want, _| {
+            assert_ne!(want, Want::Aac);
+            Err(stream_err(lyra_stream::Error::SongUnavailable(
+                "removed".into(),
+            )))
+        });
+        assert!(matches!(result, Err(Error::NotFound)));
     }
 
     #[test]

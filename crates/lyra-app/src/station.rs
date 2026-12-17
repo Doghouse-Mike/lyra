@@ -31,7 +31,9 @@ pub fn unseen(seen: &[String], tracks: Vec<Track>) -> Vec<Track> {
     let known: HashSet<&str> = seen.iter().map(String::as_str).collect();
     tracks
         .into_iter()
-        .filter(|track| !track.id.is_empty() && !known.contains(track.id.as_str()))
+        .filter(|track| {
+            track.playable() && !track.id.is_empty() && !known.contains(track.id.as_str())
+        })
         .collect()
 }
 

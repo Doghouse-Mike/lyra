@@ -306,8 +306,11 @@ pub fn pin_for(target: &MenuTarget) -> Option<Pin> {
     })
 }
 
-fn downloadable_song(track: &Track) -> bool {
-    !track.is_music_video && !track.id.is_empty() && track.id.bytes().all(|b| b.is_ascii_digit())
+pub(crate) fn downloadable_song(track: &Track) -> bool {
+    track.playable()
+        && !track.is_music_video
+        && !track.id.is_empty()
+        && track.id.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn list() -> lyra_core::Result<Vec<Collection>> {

@@ -120,6 +120,7 @@ fn album_track(i: usize, n: usize) -> Track {
             hi_res_lossless: i.is_multiple_of(2),
             atmos: i.is_multiple_of(3),
         },
+        availability: Default::default(),
         is_music_video: false,
         composer: if i == 0 {
             Some(["Juniper Hale", "Juniper Hale & N. Okonkwo", "Mara Voss"][n % 3].to_string())

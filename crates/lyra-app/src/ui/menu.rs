@@ -5,6 +5,7 @@
 use lyra_core::Track;
 use rune::{Align, Color, Drag, El, Phase, PopupItem, PopupMenu, Side, Tx, col, el, row, text};
 
+use crate::app::downloads::downloadable_song;
 use crate::app::{Load, Lyra, Page};
 use crate::icons;
 use crate::queue::Start;
@@ -73,21 +74,26 @@ fn item_if(id: &'static str, title: impl Into<String>, enabled: bool) -> Line {
 pub fn lines(s: &Lyra, target: &MenuTarget) -> Vec<Line> {
     let mut lines = match target {
         MenuTarget::Track { track, playlist } => {
-            let queueable = s.queue.station().is_none();
-            let mut v = vec![
-                item_if("next", "Play Next", queueable),
-                item_if("last", "Play Last", queueable),
-                Line::Sep,
-                item(
-                    "fav",
-                    if s.is_favorite(track) {
-                        "Undo Favourite"
-                    } else {
-                        "Favourite"
-                    },
-                ),
-                item("station", "Create Station"),
-            ];
+            let mut v = Vec::new();
+            if track.playable() {
+                let queueable = s.queue.station().is_none();
+                v.extend([
+                    item_if("next", "Play Next", queueable),
+                    item_if("last", "Play Last", queueable),
+                    Line::Sep,
+                ]);
+            }
+            v.push(item(
+                "fav",
+                if s.is_favorite(track) {
+                    "Undo Favourite"
+                } else {
+                    "Favourite"
+                },
+            ));
+            if track.playable() {
+                v.push(item("station", "Create Station"));
+            }
             if track.album_id.is_some() || track.artist_id.is_some() {
                 v.push(Line::Sep);
             }
@@ -222,12 +228,15 @@ pub fn lines(s: &Lyra, target: &MenuTarget) -> Vec<Line> {
                 .albums
                 .values()
                 .filter_map(Load::ready)
-                .any(|album| &album.id == id && !album.tracks.is_empty()),
-            MenuTarget::Playlist(id) => s
-                .playlists
-                .values()
-                .filter_map(Load::ready)
-                .any(|playlist| &playlist.id == id && !playlist.tracks.is_empty()),
+                .any(|album| &album.id == id && album.tracks.iter().any(downloadable_song)),
+            MenuTarget::Playlist(id) => {
+                s.playlists
+                    .values()
+                    .filter_map(Load::ready)
+                    .any(|playlist| {
+                        &playlist.id == id && playlist.tracks.iter().any(downloadable_song)
+                    })
+            }
             _ => true,
         };
         if downloading || ready || stored.is_some() {
@@ -613,6 +622,27 @@ mod tests {
                 Line::Sep => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn unavailable_song_keeps_info_but_omits_playback_and_download_actions() {
+        let s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        let target = MenuTarget::Track {
+            track: Box::new(Track {
+                id: "1".into(),
+                availability: lyra_core::Availability::Unavailable,
+                ..Default::default()
+            }),
+            playlist: None,
+        };
+        let actions = ids(&lines(&s, &target));
+        assert!(actions.contains(&"info"));
+        assert!(
+            !actions
+                .iter()
+                .any(|id| matches!(*id, "play" | "next" | "last" | "station" | "download"))
+        );
+        assert!(crate::app::downloads::pin_for(&target).is_none());
     }
 
     #[test]

@@ -517,6 +517,9 @@ fn top_results(s: &Lyra, top: &[Item], songs: &[Track], w: f32, t: Theme) -> El 
             Item::Track(_) => "Song",
         };
         let round = matches!(first, Item::Artist(_));
+        let card = ItemRef::from(first).action(row().key("top-card"), move |s| {
+            s.open_item(&it, mid2.clone())
+        });
         r = r.child(
             col()
                 .key("top-col")
@@ -524,9 +527,7 @@ fn top_results(s: &Lyra, top: &[Item], songs: &[Track], w: f32, t: Theme) -> El 
                 .gap(10.0)
                 .child(section_title("Top result", t))
                 .child(
-                    row()
-                        .key("top-card")
-                        .w_full()
+                    card.w_full()
                         .padding(14.0)
                         .gap(14.0)
                         .center_y()
@@ -536,9 +537,6 @@ fn top_results(s: &Lyra, top: &[Item], songs: &[Track], w: f32, t: Theme) -> El 
                         .hover(t.hover)
                         .press_scale(0.99)
                         .motion(theme::SNAP)
-                        .role("button")
-                        .label(first.title())
-                        .on_press(move |s: &mut Lyra| s.open_item(&it, mid2.clone()))
                         .child(
                             artwork(
                                 s,
@@ -809,7 +807,8 @@ pub(crate) fn song_row(
     t: Theme,
     on_press: impl Fn(&mut Lyra) + 'static,
 ) -> El {
-    let current = s.now.as_ref().is_some_and(|n| n.id == tr.id);
+    let playable = tr.playable();
+    let current = playable && s.now.as_ref().is_some_and(|n| n.id == tr.id);
     let playing = current && s.is_playing();
     let row_h = if with_thumb { 48.0 } else { 42.0 };
     let active_fill = if t.dark {
@@ -832,23 +831,18 @@ pub(crate) fn song_row(
         } else {
             tr.track_number.map(|n| n as usize).unwrap_or(i + 1)
         };
-        Some(
-            el().w(28.0)
-                .h(20.0)
-                .center()
-                .child(
-                    text(format!("{num}"))
-                        .font(theme::NUM)
-                        .color(t.text3)
-                        .group_opacity(1.0, 0.0),
-                )
-                .child(
-                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .center()
-                        .group_opacity(0.0, 1.0)
-                        .child(ic(&icons::PLAY, 12.5, t.accent_text)),
-                ),
-        )
+        let number = text(format!("{num}")).font(theme::NUM).color(t.text3);
+        let slot = el().w(28.0).h(20.0).center();
+        Some(if playable {
+            slot.child(number.group_opacity(1.0, 0.0)).child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .group_opacity(0.0, 1.0)
+                    .child(ic(&icons::PLAY, 12.5, t.accent_text)),
+            )
+        } else {
+            slot.child(number)
+        })
     };
 
     let mut title_row = row().gap(6.0).center_y().w_full().min_w(0.0).child(
@@ -889,12 +883,7 @@ pub(crate) fn song_row(
         .center_y()
         .radius(6.0)
         .hover_group()
-        .hover(t.hover)
-        .press(t.press)
-        .role("button")
         .label(tr.title.as_str())
-        .focusable(true)
-        .on_press(on_press)
         .on_secondary_press({
             let (target, anchor) = (target.clone(), more_key.clone());
             move |s: &mut Lyra, _, tx: &mut rune::Tx| {
@@ -907,6 +896,16 @@ pub(crate) fn song_row(
                 .fill(t.sep_subtle)
                 .a11y_hidden(),
         );
+    r = if playable {
+        r.hover(t.hover)
+            .press(t.press)
+            .role("button")
+            .focusable(true)
+            .on_press(on_press)
+    } else {
+        // Keep the secondary menu and playlist reordering available.
+        r.opacity(0.5)
+    };
     if let Some(lead_el) = lead {
         r = r.child(lead_el);
     }
@@ -942,7 +941,7 @@ pub(crate) fn song_row(
             .radius(4.0)
             .clip_rounded(4.0)
             .child(kit::thumb(s, tr, 34.0, t));
-        if !show_number {
+        if playable && !show_number {
             thumb = thumb.child(
                 el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .center()
@@ -995,12 +994,16 @@ pub(crate) fn song_row(
         .group_opacity(0.0, 1.0);
     let library = super::library::row_mark(s, tr, t);
 
+    let time = match tr.availability {
+        lyra_core::Availability::Unreleased => tr.release_date.clone().unwrap_or_default(),
+        lyra_core::Availability::Unavailable if tr.duration_ms == 0 => String::new(),
+        _ => fmt_time(tr.duration_ms),
+    };
     r.child(library).child(more_btn).child(
-        row().w(44.0).justify_end().child(
-            text(fmt_time(tr.duration_ms))
-                .font(theme::NUM)
-                .color(t.text3),
-        ),
+        row()
+            .min_w(44.0)
+            .justify_end()
+            .child(text(time).font(theme::NUM).color(t.text3)),
     )
 }
 
@@ -1431,6 +1434,85 @@ fn hero_loading(s: &Lyra, width: f32, t: Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreleased_rows_are_dimmed_and_inert_across_track_lists() {
+        use rune::{Env, Runtime, TextEdit};
+        let tracks = vec![
+            Track {
+                id: "later".into(),
+                title: "Later".into(),
+                availability: lyra_core::Availability::Unreleased,
+                release_date: Some("2999-01-22".into()),
+                ..Default::default()
+            },
+            Track {
+                id: "ready".into(),
+                title: "Ready".into(),
+                duration_ms: 120000,
+                ..Default::default()
+            },
+        ];
+        for page in [
+            Page::Album("a".into()),
+            Page::Playlist("p".into()),
+            Page::Search,
+        ] {
+            let mut app = Lyra::new(crate::backend::Backend::mock(), Default::default());
+            app.sync = true;
+            app.boot();
+            // Virtual album and playlist rows use the list's key instead of song_row's.
+            let (later, ready) = if page == Page::Search {
+                ("row-later-0", "row-ready-1")
+            } else {
+                ("later-0", "ready-1")
+            };
+            app.page = page;
+            app.albums.insert(
+                "a".into(),
+                Load::Ready(Album {
+                    id: "a".into(),
+                    tracks: tracks.clone(),
+                    ..Default::default()
+                }),
+            );
+            app.playlists.insert(
+                "p".into(),
+                Load::Ready(Playlist {
+                    id: "p".into(),
+                    tracks: tracks.clone(),
+                    ..Default::default()
+                }),
+            );
+            app.query = TextEdit::new("songs");
+            app.results_for = "songs".into();
+            app.results = Load::Ready(lyra_core::SearchResults {
+                songs: tracks.clone(),
+                ..Default::default()
+            });
+            let mut rt = Runtime::new(app, crate::ui::view, (1440.0, 900.0), Env::default());
+            rt.frame(0.0);
+            rt.click(later);
+            assert!(rt.state.now.is_none());
+            assert!(rt.state.toast.is_none());
+            let elements = rt.elements();
+            let row = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+            };
+            assert!(!row(later).focusable);
+            assert!(row(later).opacity < row(ready).opacity);
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("2999-01-22"))
+            );
+            rt.click(ready);
+            assert_eq!(rt.state.now.as_ref().unwrap().id, "ready");
+        }
+    }
 
     #[test]
     fn album_shelves_hide_when_empty_and_name_the_artist() {

@@ -126,8 +126,26 @@ pub struct AudioTraits {
     pub atmos: bool,
 }
 
+/// Availability in the storefront that returned this song. Old downloads predate this field.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Availability {
+    #[default]
+    Available,
+    /// The expected date is in `Track::release_date`.
+    Unreleased,
+    Unavailable,
+}
+
+impl Track {
+    pub fn playable(&self) -> bool {
+        self.availability == Availability::Available
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Track {
+    #[serde(default)]
+    pub availability: Availability,
     /// Catalog adamId (passed to [`Playback::play`]). Library songs carry their catalog id
     /// here when Apple provides one.
     pub id: String,
