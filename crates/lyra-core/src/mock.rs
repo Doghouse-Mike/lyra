@@ -129,6 +129,8 @@ fn album_track(i: usize, n: usize) -> Track {
         genre: Some(genre.into()),
         release_date: Some(format!("{year}-06-15")),
         isrc: Some(format!("USLYR{:02}{:02}{:03}", year % 100, i % 99, n + 1)),
+        cloud_id: None,
+        source: None,
         in_library: false,
     }
 }

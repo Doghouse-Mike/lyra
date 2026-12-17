@@ -231,6 +231,11 @@ pub struct Lyra {
     pub radio: Load<RadioHome>,
     /// Identifies requests even when the same station is opened twice.
     station_seq: u64,
+    pub listening_history: bool,
+    #[cfg(feature = "real")]
+    play_tracker: lyra_core::play::PlayTracker,
+    #[cfg(feature = "real")]
+    history: Option<lyra_apple::activity::History>,
     pub autoplay: bool,
     pub recommendations: autoplay::Recommendations,
     /// Why a station did not start, shown on Radio and the playbar.
@@ -360,6 +365,11 @@ impl Lyra {
                 .unwrap_or_default(),
             recent: startup.read("recent"),
             startup,
+            listening_history: saved.listening_history,
+            #[cfg(feature = "real")]
+            play_tracker: Default::default(),
+            #[cfg(feature = "real")]
+            history: be.history(),
             be,
             handle: None,
             mpris: None,

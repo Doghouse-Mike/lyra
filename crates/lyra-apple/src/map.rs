@@ -421,6 +421,9 @@ pub(crate) fn map_artist_resource(value: &Value) -> Option<Artist> {
         ..Artist::default()
     };
     crate::artist_views::apply(&mut artist, value);
+    for track in &mut artist.top_songs {
+        track.source = Some(lyra_core::PlaySource::Artist);
+    }
     Some(artist)
 }
 
@@ -468,6 +471,10 @@ fn map_track_in(value: &Value, inherited: Inherited<'_>) -> Option<Track> {
     let artist_id =
         relationship_id(value, "artists").or_else(|| inherited_artist_id(&artist, inherited));
     Some(Track {
+        cloud_id: json_str(&attrs["playParams"]["id"])
+            .or_else(|| json_str(&value["id"]))
+            .filter(|id| id.starts_with("i.")),
+        source: None,
         id,
         title: display_or_empty(&attrs["name"]),
         artist,

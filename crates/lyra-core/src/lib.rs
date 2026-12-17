@@ -127,6 +127,13 @@ pub struct AudioTraits {
     pub atmos: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PlaySource {
+    Playlist(String),
+    Station(String),
+    Artist,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Track {
     /// Catalog adamId (passed to [`Playback::play`]). Library songs carry their catalog id
@@ -136,6 +143,12 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub album_id: Option<String>,
+    /// Library identity retained alongside the playable catalog id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_id: Option<String>,
+    /// Source of this queue entry. Manual additions do not inherit the previous source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PlaySource>,
     pub artist_id: Option<String>,
     pub duration_ms: u64,
     /// When this library song was added (`dateAdded`, ISO-8601). Apple sends it on

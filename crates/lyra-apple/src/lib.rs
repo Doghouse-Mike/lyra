@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activity;
 mod album_views;
 mod artist_views;
 mod browse;
@@ -1185,6 +1186,9 @@ impl Catalog for AppleMusic {
             playlist.is_library = true;
         }
         self.extend_tracks(resource, &mut playlist.tracks)?;
+        for track in &mut playlist.tracks {
+            track.source = Some(lyra_core::PlaySource::Playlist(playlist.id.clone()));
+        }
         Ok(playlist)
     }
 
@@ -1336,6 +1340,10 @@ impl Catalog for AppleMusic {
             .albums
             .iter()
             .flat_map(|album| album.tracks.iter().cloned())
+            .map(|mut t| {
+                t.source = Some(lyra_core::PlaySource::Artist);
+                t
+            })
             .collect();
         Ok(artist)
     }
