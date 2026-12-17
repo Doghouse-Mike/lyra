@@ -607,7 +607,10 @@ impl Lyra {
 
     // ── Navigation ──────────────────────────────────────────────────────────
 
+    /// Opens `page`. Pages show only outside Now Playing, so this always leaves full screen,
+    /// even when `page` is already the current one.
     pub fn go(&mut self, page: Page) {
+        self.fullscreen = false;
         if page == self.page {
             return;
         }
@@ -754,5 +757,23 @@ mod tests {
         }
         app.retry_load();
         assert!(matches!(app.home, Load::Ready(_)));
+    }
+
+    #[test]
+    fn go_always_leaves_fullscreen() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        app.fullscreen = true;
+        app.go(Page::Album("album-0".into()));
+        assert!(!app.fullscreen);
+        assert_eq!(app.page, Page::Album("album-0".into()));
+
+        // Asking for the page already behind Now Playing still leaves it, without a new
+        // history entry.
+        let back = app.back.len();
+        app.fullscreen = true;
+        app.go(Page::Album("album-0".into()));
+        assert!(!app.fullscreen);
+        assert_eq!(app.back.len(), back);
     }
 }
