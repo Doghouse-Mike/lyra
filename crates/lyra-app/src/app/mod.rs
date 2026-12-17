@@ -16,9 +16,8 @@ use crate::art::ArtCache;
 use crate::backend::Backend;
 use crate::notify::Notifier;
 use crate::progress::Progress;
-use crate::queue::Queue;
+use crate::queue::{Queue, Start};
 use crate::sort::{LibrarySort, LibraryViewCache};
-use crate::station::StationSession;
 use crate::tray::TrayController;
 use crate::ui::add_playlist::AddPlaylistMenu;
 use crate::ui::menu::{OpenMenu, RowDrag};
@@ -134,18 +133,20 @@ impl<T> Load<T> {
 
 // ── State ────────────────────────────────────────────────────────────────────
 
-/// A play request waiting for its album or playlist to load.
+/// Only the latest pending request may replace the active queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingPlay {
     Album {
         id: String,
-        start: usize,
-        shuffle: bool,
+        start: Start,
     },
     Playlist {
         id: String,
-        start: usize,
-        shuffle: bool,
+        start: Start,
+    },
+    /// The ID is unknown while creating a station from a song or artist.
+    Station {
+        id: Option<String>,
     },
 }
 
@@ -226,13 +227,12 @@ pub struct Lyra {
     session_playlists: Vec<Playlist>,
     pub recent: Load<Vec<Item>>,
     pub radio: Load<RadioHome>,
-    /// The station that owns the queue, or a live station held because it cannot play.
-    pub station: Option<StationSession>,
+    /// Identifies requests even when the same station is opened twice.
+    station_seq: u64,
     pub autoplay: bool,
     pub recommendations: autoplay::Recommendations,
     /// Why a station did not start, shown on Radio and the playbar.
     pub station_notice: Option<String>,
-    /// An album or playlist the user asked to play before its tracks had loaded.
     pub pending_play: Option<PendingPlay>,
 
     pub query: TextEdit,
@@ -404,7 +404,7 @@ impl Lyra {
             playlist_seq: 0,
             session_playlists: Vec::new(),
             radio: Load::Idle,
-            station: None,
+            station_seq: 0,
             autoplay: saved.autoplay,
             recommendations: Default::default(),
             station_notice: None,
@@ -651,7 +651,7 @@ impl Lyra {
             Item::Station(st) => self.open_station(st.clone()),
             Item::Track(t) => {
                 let t = t.clone();
-                self.play_tracks(vec![t], 0, false);
+                self.play_tracks(vec![t], Start::Track(0));
             }
         }
     }

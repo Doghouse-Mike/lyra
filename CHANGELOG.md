@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Shuffle now picks a random first song and stays on when you select a song. Play on an album or playlist restores the listed order.
+- The GNOME dock can match Lyra to its name and icon even when the desktop session cannot find the launcher on its PATH.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
