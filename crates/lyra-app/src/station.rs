@@ -135,7 +135,10 @@ mod tests {
                 id: "missing".into(),
                 ..Station::default()
             });
-            assert_eq!(app.station_notice.as_deref(), Some("not found"));
+            assert_eq!(
+                app.station_notice.as_deref(),
+                Some("The requested item could not be found.")
+            );
             assert_eq!(app.queue.station(), Some(&before));
             assert_eq!(app.queue.track_ids(), songs);
             assert_eq!(app.now, now);

@@ -295,7 +295,7 @@ impl Lyra {
 
 pub fn pin_for(target: &MenuTarget) -> Option<Pin> {
     let (kind, id) = match target {
-        MenuTarget::Track { track, .. } if downloadable_song(track) => (Kind::Song, &track.id),
+        MenuTarget::Track { track, .. } => (Kind::Song, &track.id),
         MenuTarget::Album(id) => (Kind::Album, id),
         MenuTarget::Playlist(id) => (Kind::Playlist, id),
         _ => return None,

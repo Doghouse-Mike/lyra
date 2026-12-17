@@ -200,11 +200,13 @@ impl Lyra {
             return true;
         };
         session.next_offset = session.next_offset.saturating_add(page.tracks.len());
+        session.has_more = page.has_more && !page.tracks.is_empty();
         let tracks = crate::station::unseen(&self.queue.track_ids(), page.tracks);
-        if let Some(session) = self.queue.station_mut() {
-            session.has_more = page.has_more && !tracks.is_empty();
-        }
-        if !tracks.is_empty() {
+        if tracks.is_empty() {
+            if self.status.state == lyra_core::PlayerState::Ended && self.now.is_none() {
+                self.maybe_refill_station();
+            }
+        } else {
             for track in &tracks {
                 self.want_art(track.artwork.as_ref(), crate::art::SMALL);
             }
@@ -305,11 +307,22 @@ mod tests {
             }],
             has_more: false,
         };
-        app.activate_station(Station::default(), page("gone"));
-        let session = app.queue.station_mut().unwrap();
-        session.loading = true;
-        let generation = session.generation;
-        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::NotFound));
+        let mut first = page("gone");
+        first.has_more = true;
+        app.activate_station(Station::default(), first);
+        let generation = app.queue.station().unwrap().generation;
+        app.sync = false;
+        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::SongUnavailable));
+        assert!(app.queue.station().unwrap().loading);
+        assert!(app.now.is_none());
+        let mut blocked = page("blocked");
+        blocked.has_more = true;
+        blocked.tracks[0].availability = lyra_core::Availability::Unavailable;
+        app.apply_station_refill(generation, Ok(blocked));
+        let session = app.queue.station().unwrap();
+        assert_eq!(session.next_offset, 2);
+        assert!(session.loading);
+        app.sync = true;
         app.apply_station_refill(generation, Ok(page("ready")));
         assert_eq!(app.now.unwrap().id, "ready");
     }

@@ -1087,6 +1087,7 @@ mod tests {
         assert!(album.traits.hi_res_lossless);
         assert!(!album.traits.atmos);
         assert_eq!(album.tracks.len(), 3);
+        assert!(album.tracks.iter().all(|track| track.playable()));
         assert_eq!(album.tracks[0].title, "One More Time");
         assert_eq!(album.tracks[0].duration_ms, 320_357);
         assert_eq!(album.tracks[0].track_number, Some(1));
@@ -1247,10 +1248,12 @@ mod tests {
             Item::Track(track) => {
                 assert_eq!(track.title, "One More Time");
                 assert_eq!(track.id, "697195462");
+                assert!(track.playable());
             }
             other => panic!("expected track, got {other:?}"),
         }
         assert_eq!(results.songs[0].artist, "Daft Punk");
+        assert!(results.songs[0].playable());
         assert_eq!(results.albums[0].title, "Discovery");
         assert_eq!(results.artists[0].genre.as_deref(), Some("Dance"));
         assert_eq!(results.playlists[0].curator, "Apple Music");
@@ -1260,6 +1263,7 @@ mod tests {
     #[test]
     fn artwork_traits() {
         let track = map_track(&load("artwork_traits.json")).expect("track");
+        assert!(track.playable());
         assert!(!track.traits.lossless);
         assert!(track.traits.hi_res_lossless);
         assert!(track.traits.atmos, "spatial maps to atmos");

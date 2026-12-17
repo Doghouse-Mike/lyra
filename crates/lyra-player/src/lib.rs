@@ -939,7 +939,7 @@ fn stream_err(e: lyra_stream::Error) -> Error {
     match e {
         lyra_stream::Error::Status(401 | 403) => Error::Unauthorized,
         lyra_stream::Error::DownloadKey => Error::DownloadKey,
-        lyra_stream::Error::SongUnavailable(_) => Error::NotFound,
+        lyra_stream::Error::SongUnavailable(_) => Error::SongUnavailable,
         lyra_stream::Error::Unavailable(m) => Error::Engine(m),
         e => Error::Engine(e.to_string()),
     }
@@ -1115,7 +1115,7 @@ impl NativePlayback {
                     Ok(t) => (want, t),
                     Err(e)
                         if want != Want::Aac
-                            && !matches!(e, Error::Unauthorized | Error::NotFound)
+                            && !matches!(e, Error::Unauthorized | Error::SongUnavailable)
                             && !abandoned.load(Ordering::Acquire) =>
                     {
                         log::info!("lossless unavailable for {id} ({e}); playing AAC");
@@ -1496,7 +1496,7 @@ mod tests {
                 "removed".into(),
             )))
         });
-        assert!(matches!(result, Err(Error::NotFound)));
+        assert!(matches!(result, Err(Error::SongUnavailable)));
     }
 
     #[test]

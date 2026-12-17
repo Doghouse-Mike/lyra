@@ -194,11 +194,11 @@ impl Lyra {
                     self.maybe_upgrade_to_lossless();
                 }
             }
-            Err(lyra_core::Error::NotFound) => {
-                self.show_toast("This song is unavailable.");
+            Err(e @ lyra_core::Error::SongUnavailable) => {
+                self.show_toast(e.to_string());
                 let paused = self.status.state == PlayerState::Paused;
-                let advance = self.queue.skip_unavailable().is_some();
-                if advance && !paused {
+                let next = self.queue.skip_unavailable().cloned();
+                if next.is_some() && !paused {
                     self.start_current(0);
                     self.maybe_refill_station();
                     return true;
@@ -206,17 +206,21 @@ impl Lyra {
                 // The engine never opened a session. Invalidate pending polls
                 // and leave the surviving selection ready for an explicit Play.
                 self.play_seq += 1;
-                self.now = self.queue.current().cloned();
+                self.now = next;
                 self.quality = None;
                 self.status = PlayerStatus::default();
                 self.progress = Default::default();
-                if !paused
-                    && (self.recommendations.loading
-                        || self.queue.station().is_some_and(|s| s.loading))
-                {
-                    self.now = None;
-                    self.status.state = PlayerState::Ended;
-                    self.wait_for_recommendations();
+                if !paused {
+                    self.maybe_refill_station();
+                    if self.queue.can_next() {
+                        // Headless backends can finish a refill inline.
+                        self.next();
+                    } else if self.recommendations.loading
+                        || self.queue.station().is_some_and(|s| s.loading)
+                    {
+                        self.status.state = PlayerState::Ended;
+                        self.wait_for_recommendations();
+                    }
                 }
             }
             Err(e) => {
@@ -760,15 +764,20 @@ mod tests {
                 ..
             })
         ));
-        app.playlists
-            .insert("pl-0".into(), Load::Ready(lyra_core::mock::playlist(0)));
+        let playlist = lyra_core::mock::playlist(0);
+        let playable = playlist
+            .tracks
+            .iter()
+            .filter(|track| track.playable())
+            .count();
+        app.playlists.insert("pl-0".into(), Load::Ready(playlist));
         app.resume_pending_play();
         assert!(app.queue.shuffle());
         assert!(app.queue.current().is_some());
         app.play_playlist("pl-0", Start::Track(4));
         assert!(app.queue.shuffle());
         assert_eq!(app.queue.current().unwrap().id, app.queue.track_ids()[4]);
-        assert_eq!(app.queue.remaining(), app.queue.track_ids().len() - 1);
+        assert_eq!(app.queue.remaining(), playable - 1);
         app.play_playlist("pl-0", Start::Play);
         assert!(!app.queue.shuffle());
         assert_eq!(app.queue.current().unwrap().id, app.queue.track_ids()[0]);
@@ -817,10 +826,13 @@ mod tests {
         app.queue.repeat = Repeat::One;
         app.play_tracks(vec![song("a", 1000), song("b", 1000)], Start::Play);
         let seq = app.play_seq;
-        app.finish_play(seq, 0, Err(lyra_core::Error::NotFound));
+        app.finish_play(seq, 0, Err(lyra_core::Error::SongUnavailable));
         assert_eq!(app.now.as_ref().unwrap().id, "b");
         assert_eq!(app.toast.take().unwrap().text, "This song is unavailable.");
-        assert!(!app.finish_play(seq, 0, Err(lyra_core::Error::NotFound)));
+        assert!(!app.finish_play(seq, 0, Err(lyra_core::Error::SongUnavailable)));
+        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::NotFound));
+        assert_eq!(app.status.state, PlayerState::Error);
+        assert!(app.queue.current().unwrap().playable());
         app.finish_play(
             app.play_seq,
             0,
@@ -828,9 +840,20 @@ mod tests {
         );
         assert_eq!(app.status.state, PlayerState::Error);
         assert_eq!(app.queue.current().unwrap().id, "b");
-        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::NotFound));
+        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::SongUnavailable));
         assert!(app.queue.current().is_none());
         assert!(!app.is_playing());
+    }
+
+    #[test]
+    fn rejecting_the_last_song_does_not_restore_the_previous_song() {
+        let mut app = player();
+        app.autoplay = false;
+        app.play_tracks(vec![song("a", 1000), song("b", 1000)], Start::Play);
+        app.next();
+        app.finish_play(app.play_seq, 0, Err(lyra_core::Error::SongUnavailable));
+        assert!(app.now.is_none());
+        assert_eq!(app.status.state, PlayerState::Idle);
     }
 
     #[test]

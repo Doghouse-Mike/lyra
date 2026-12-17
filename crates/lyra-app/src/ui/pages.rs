@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::f32::consts::PI;
 
-use lyra_core::{Album, Item, Playlist, Track};
+use lyra_core::{Album, Availability, Item, Playlist, Track};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Transition, col, el, row, text, text_input};
 
 use crate::app::{Load, Lyra, Page};
@@ -884,7 +884,19 @@ pub(crate) fn song_row(
         .center_y()
         .radius(6.0)
         .hover_group()
-        .label(tr.title.as_str())
+        .focusable(true)
+        .label(match tr.availability {
+            Availability::Available => tr.title.clone(),
+            Availability::Unavailable => format!("{}, unavailable", tr.title),
+            Availability::Unreleased => match tr
+                .release_date
+                .as_deref()
+                .and_then(lyra_core::format_release_date)
+            {
+                Some(date) => format!("{}, releases {date}", tr.title),
+                None => format!("{}, unreleased", tr.title),
+            },
+        })
         .on_secondary_press({
             let (target, anchor) = (target.clone(), more_key.clone());
             move |s: &mut Lyra, _, tx: &mut rune::Tx| {
@@ -901,7 +913,6 @@ pub(crate) fn song_row(
         r.hover(t.hover)
             .press(t.press)
             .role("button")
-            .focusable(true)
             .on_press(on_press)
     } else {
         // Keep the secondary menu and playlist reordering available.
@@ -996,13 +1007,17 @@ pub(crate) fn song_row(
     let library = super::library::row_mark(s, tr, t);
 
     let time = match tr.availability {
-        lyra_core::Availability::Unreleased => tr.release_date.clone().unwrap_or_default(),
-        lyra_core::Availability::Unavailable if tr.duration_ms == 0 => String::new(),
+        Availability::Unreleased => tr
+            .release_date
+            .as_deref()
+            .and_then(lyra_core::format_release_date_short)
+            .unwrap_or_default(),
+        Availability::Unavailable if tr.duration_ms == 0 => String::new(),
         _ => fmt_time(tr.duration_ms),
     };
     r.child(library).child(more_btn).child(
         row()
-            .min_w(44.0)
+            .w(44.0)
             .justify_end()
             .child(text(time).font(theme::NUM).color(t.text3)),
     )
@@ -1503,13 +1518,25 @@ mod tests {
                     .find(|e| e.key.as_deref() == Some(key))
                     .unwrap()
             };
-            assert!(!row(later).focusable);
-            assert!(row(later).opacity < row(ready).opacity);
-            assert!(
+            assert!(row(later).focusable);
+            assert_eq!(
+                row(later).label.as_deref(),
+                Some("Later, releases January 22, 2999")
+            );
+            let menu_x = |id: &str| {
                 elements
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("2999-01-22"))
-            );
+                    .find(|e| {
+                        e.key
+                            .as_deref()
+                            .is_some_and(|key| key.starts_with("more-") && key.ends_with(id))
+                    })
+                    .unwrap()
+                    .rect[0]
+            };
+            assert_eq!(menu_x("-later-0"), menu_x("-ready-1"));
+            assert!(row(later).opacity < row(ready).opacity);
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some("Jan 22")));
             rt.click(ready);
             assert_eq!(rt.state.now.as_ref().unwrap().id, "ready");
         }

@@ -201,7 +201,7 @@ mod tests {
             app.play_tracks(vec![seed()], Start::Track(0));
             app.reset_recommendations();
             app.recommendations.loading = true;
-            app.finish_play(app.play_seq, 0, Err(lyra_core::Error::NotFound));
+            app.finish_play(app.play_seq, 0, Err(lyra_core::Error::SongUnavailable));
             if stop {
                 app.stop_playback();
             }

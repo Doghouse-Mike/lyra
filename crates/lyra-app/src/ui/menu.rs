@@ -224,6 +224,7 @@ pub fn lines(s: &Lyra, target: &MenuTarget) -> Vec<Line> {
             .as_ref()
             .is_some_and(|active| active.pin == pin);
         let ready = match target {
+            MenuTarget::Track { track, .. } => downloadable_song(track),
             MenuTarget::Album(id) => s
                 .albums
                 .values()
@@ -634,7 +635,8 @@ mod tests {
 
     #[test]
     fn unavailable_song_keeps_info_but_omits_playback_and_download_actions() {
-        let s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        let mut s = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        s.be.mock = false;
         let target = MenuTarget::Track {
             track: Box::new(Track {
                 id: "1".into(),
@@ -650,7 +652,20 @@ mod tests {
                 .iter()
                 .any(|id| matches!(*id, "play" | "next" | "last" | "station" | "download"))
         );
-        assert!(crate::app::downloads::pin_for(&target).is_none());
+        assert!(!actions.contains(&"remove-download"));
+        s.downloads.collections = Load::Ready(vec![lyra_core::downloads::Collection {
+            pin: crate::app::downloads::pin_for(&target).unwrap(),
+            title: "Pinned".into(),
+            artwork: None,
+            tracks: vec![Track {
+                id: "1".into(),
+                ..Default::default()
+            }],
+            expected: 1,
+        }]);
+        let actions = ids(&lines(&s, &target));
+        assert!(actions.contains(&"remove-download"));
+        assert!(!actions.contains(&"download"));
     }
 
     #[test]
