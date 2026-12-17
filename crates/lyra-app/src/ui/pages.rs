@@ -724,6 +724,7 @@ fn hero(
             "More",
             34.0,
             h.menu,
+            t.text2,
             t,
         ));
 
@@ -989,7 +990,7 @@ pub(crate) fn song_row(
     if let Some(pid) = reorder {
         r = r.child(menu::grip(pid.to_string(), i, row_h, t));
     }
-    let more_btn = menu::more_button(more_key, "Track options", 26.0, target, t)
+    let more_btn = menu::more_button(more_key, "Track options", 26.0, target, t.text2, t)
         .radius(5.0)
         .group_opacity(0.0, 1.0);
     let library = super::library::row_mark(s, tr, t);

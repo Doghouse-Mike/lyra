@@ -481,7 +481,15 @@ fn share_url(s: &Lyra, target: &MenuTarget) -> Option<String> {
 }
 
 /// The round "…" button. `key` must be unique in the window: the menu hangs from it.
-pub fn more_button(key: String, label: &str, size: f32, target: MenuTarget, t: Theme) -> El {
+/// `ink` is the icon colour, `t.text2` on a page and white over Now Playing's artwork.
+pub fn more_button(
+    key: String,
+    label: &str,
+    size: f32,
+    target: MenuTarget,
+    ink: Color,
+    t: Theme,
+) -> El {
     let anchor = key.clone();
     el().key(key)
         .size(size, size)
@@ -495,7 +503,7 @@ pub fn more_button(key: String, label: &str, size: f32, target: MenuTarget, t: T
         .on_press(move |s: &mut Lyra, tx: &mut Tx| {
             open(s, tx, target.clone(), anchor.clone());
         })
-        .child(ic(&icons::MORE, size * 0.55, t.text2))
+        .child(ic(&icons::MORE, size * 0.55, ink))
 }
 
 /// The in-app menu, mounted at the window root so no page clips it.
