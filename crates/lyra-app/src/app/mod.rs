@@ -161,6 +161,8 @@ pub struct Lyra {
     pub be: Backend,
     pub handle: Option<AppHandle<Lyra>>,
     pub mpris: Option<lyra_mpris::Mpris>,
+    /// Keeps the computer from suspending on its own while a song plays.
+    pub keep_awake: crate::keep_awake::KeepAwake,
     /// Headless renders run backend calls inline so snapshots are deterministic.
     pub sync: bool,
     /// Set by inline work so `poll` reports the change.
@@ -361,6 +363,7 @@ impl Lyra {
             be,
             handle: None,
             mpris: None,
+            keep_awake: Default::default(),
             sync: false,
             dirty: false,
             downloads: downloads::State::default(),
