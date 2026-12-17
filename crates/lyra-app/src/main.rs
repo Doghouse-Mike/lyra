@@ -8,6 +8,7 @@ mod app;
 mod art;
 mod backend;
 mod icons;
+mod keep_awake;
 mod keys;
 mod notify;
 mod progress;

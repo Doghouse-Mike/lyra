@@ -791,6 +791,44 @@ mod tests {
         assert_eq!(app.progress.position_ms(app.clock), 8000.0);
     }
 
+    /// Whether a windowed app holds system sleep off now. Headless (`sync`) never does.
+    fn keeps_awake(app: &mut Lyra) -> bool {
+        app.sync = false;
+        app.sync_keep_awake();
+        app.sync = true;
+        app.keep_awake.held()
+    }
+
+    #[test]
+    fn playing_keeps_the_computer_awake_until_paused_stopped_or_done() {
+        let mut app = player();
+        app.autoplay = false;
+        assert!(!keeps_awake(&mut app));
+        app.play_tracks(
+            vec![song("a", 180_000), song("b", 180_000)],
+            Start::Track(0),
+        );
+        assert!(keeps_awake(&mut app));
+        app.toggle_play();
+        assert!(!keeps_awake(&mut app), "paused");
+        app.toggle_play();
+        assert!(keeps_awake(&mut app));
+
+        app.on_status(app.play_seq, Ok(ended(180_000)));
+        assert!(keeps_awake(&mut app), "the next song started");
+        app.on_status(app.play_seq, Ok(ended(180_000)));
+        assert_eq!(app.status.state, PlayerState::Ended);
+        assert!(!keeps_awake(&mut app), "end of the queue");
+
+        app.play_tracks(vec![song("a", 180_000)], Start::Track(0));
+        app.stop_playback();
+        assert!(!keeps_awake(&mut app), "stopped");
+
+        app.play_tracks(vec![song("a", 180_000)], Start::Track(0));
+        app.sync_keep_awake();
+        assert!(!app.keep_awake.held(), "headless renders never hold");
+    }
+
     fn ended(dur: u64) -> PlayerStatus {
         PlayerStatus {
             state: PlayerState::Ended,
