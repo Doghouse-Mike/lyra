@@ -11,6 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Full-screen Now Playing has a "…" button with the same menu as a song row, and the artist and album names under the title open their pages.
 
 ### Fixed
+- Lyra now reports plays to Apple Music for Recently Played and recommendations. Turn off Use listening history in Settings to stop reporting and clear pending plays.
 - Unreleased and unavailable songs are dimmed and skipped during playback and downloads. Upcoming songs show their release date when known.
 - Shuffle now picks a random first song and stays on when you select a song. Play on an album or playlist restores the listed order.
 - The GNOME dock can match Lyra to its name and icon even when the desktop session cannot find the launcher on its PATH.

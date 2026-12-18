@@ -177,7 +177,13 @@ impl AppleMusic {
             return Err(tracks_unavailable());
         }
         match self.post_next_tracks(&url) {
-            Ok(value) => Ok(map_next_tracks(&value)),
+            Ok(value) => {
+                let mut page = map_next_tracks(&value);
+                for track in &mut page.tracks {
+                    track.source = Some(lyra_core::PlaySource::Station(id.into()));
+                }
+                Ok(page)
+            }
             Err(lyra_core::Error::Unauthorized) => Err(tracks_unavailable()),
             Err(err) => Err(err),
         }

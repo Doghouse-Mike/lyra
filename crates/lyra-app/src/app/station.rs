@@ -162,7 +162,7 @@ impl Lyra {
         if live {
             self.hold_live();
         } else {
-            self.start_current(0);
+            self.start_current(lyra_core::play::EndReason::SkipForward);
         }
     }
 
@@ -172,6 +172,7 @@ impl Lyra {
     /// keys at `skd://linear/` on linear.tv.apple.com) rather than an adam-id
     /// track queue, which the current playback pipeline does not support yet.
     fn hold_live(&mut self) {
+        self.finish_history(lyra_core::play::EndReason::Stop);
         self.now = None;
         self.quality = None;
         self.status = PlayerStatus::default();
@@ -324,7 +325,7 @@ mod tests {
         assert!(session.loading);
         app.sync = true;
         app.apply_station_refill(generation, Ok(page("ready")));
-        assert_eq!(app.now.unwrap().id, "ready");
+        assert_eq!(app.now.as_ref().unwrap().id, "ready");
     }
 
     #[test]

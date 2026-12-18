@@ -18,6 +18,7 @@ use std::time::Duration;
 pub mod downloads;
 pub mod mock;
 mod mock_art;
+pub mod play;
 
 /// Desktop entry basename, window class and themed icon name (packaging/lyra.desktop).
 pub const DESKTOP_ID: &str = "lyra";
@@ -126,6 +127,13 @@ pub struct AudioTraits {
     pub atmos: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PlaySource {
+    Playlist(String),
+    Station(String),
+    Artist,
+}
+
 /// Availability in the storefront that returned this song. Old downloads predate this field.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Availability {
@@ -153,6 +161,12 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub album_id: Option<String>,
+    /// Library identity retained alongside the playable catalog id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_id: Option<String>,
+    /// Source of this queue entry. Manual additions do not inherit the previous source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PlaySource>,
     pub artist_id: Option<String>,
     pub duration_ms: u64,
     /// When this library song was added (`dateAdded`, ISO-8601). Apple sends it on
