@@ -69,6 +69,11 @@ nothing about unused private symbols. This change adds no Apple binaries.
   The threshold, 20-record batch limit, and 14-day, 1,000-record queue are
   local choices. A 2xx response triggers a Home refresh on the next visit.
   It cannot guarantee when Apple will show a play or count it for Replay.
+- Tested on a live account on 2026-12-18: Apple answered 200 with `{}`, and
+  `GET /v1/me/recent/played` listed the album within seconds. The Recently
+  Played shelf inside `/v1/me/recommendations` did not change until Apple
+  rebuilt the feed at its `nextUpdateDate`, minutes later. Home therefore
+  always fills that shelf from the live endpoint.
 - [Apple's recommendations guide](https://support.apple.com/guide/iphone/iph2b1748696/ios)
   and [Replay guide](https://support.apple.com/109356) describe Use Listening
   History per device. Lyra has its own default-on switch. It does not read

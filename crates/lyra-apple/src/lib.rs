@@ -884,8 +884,17 @@ impl AppleMusic {
     }
 
     fn personal_home(&self) -> lyra_core::Result<Vec<Shelf>> {
+        // Apple rebuilds the recommendations feed, its Recently Played shelf
+        // included, on its own schedule (`nextUpdateDate`, minutes apart).
+        // `/v1/me/recent/played` is live, so a play reported a moment ago
+        // shows on the next Home load. Fetch it alongside the feed.
+        let (recs, recent) = std::thread::scope(|scope| {
+            let recent = scope.spawn(|| self.optional_recent_played_shelf());
+            let recs = self.load_recommendations();
+            (recs, recent.join().unwrap_or(Ok(None)))
+        });
         let mut rec_err = None;
-        let mut shelves = match self.load_recommendations() {
+        let mut shelves = match recs {
             Ok(recs) => map::map_recommendation_list(&recs),
             Err(lyra_core::Error::SessionExpired) => return Err(lyra_core::Error::SessionExpired),
             Err(err) => {
@@ -895,11 +904,6 @@ impl AppleMusic {
             }
         };
 
-        let recent = if has_shelf_titled(&shelves, "recently played") {
-            Ok(None)
-        } else {
-            self.optional_recent_played_shelf()
-        };
         merge_home_shelves(&mut shelves, recent?);
 
         if shelves.is_empty() {
@@ -1805,12 +1809,6 @@ fn get_once(
     Err(lyra_core::Error::Other("too many redirects".into()))
 }
 
-fn has_shelf_titled(shelves: &[Shelf], title: &str) -> bool {
-    shelves
-        .iter()
-        .any(|sh| sh.title.trim().eq_ignore_ascii_case(title))
-}
-
 fn recommendation_needs_expand(rec: &serde_json::Value) -> bool {
     let has_next = |rel: &str| {
         rec.get("relationships")
@@ -2002,11 +2000,18 @@ fn relationship_next(rec: &serde_json::Value, rel: &str) -> Option<String> {
 
 /// Puts Recently Played near the top unless Apple's feed has it, and takes Heavy Rotation
 /// off Home: Lyra shows it with Made for You.
+/// The live Recently Played list replaces the feed's copy in place, which can
+/// lag by minutes. Without the live list, the feed's copy stays.
 fn merge_home_shelves(shelves: &mut Vec<Shelf>, recent: Option<Shelf>) {
     shelves.retain(|sh| !sh.title.trim().eq_ignore_ascii_case("heavy rotation"));
-    if let Some(recent_shelf) = recent
-        && !has_shelf_titled(shelves, "recently played")
-    {
+    if let Some(recent_shelf) = recent {
+        if let Some(existing) = shelves
+            .iter_mut()
+            .find(|sh| sh.title.trim().eq_ignore_ascii_case("recently played"))
+        {
+            existing.items = recent_shelf.items;
+            return;
+        }
         let pos = if shelves.first().is_some_and(|sh| {
             sh.title
                 .trim()
@@ -2668,13 +2673,36 @@ mod tests {
             ["Top Picks for You", "Recently Played", "Made for You"]
         );
 
-        // Already present in recommendations: not duplicated.
-        let mut deduped = vec![make("rec-rp", "Recently Played")];
+        // Already present in recommendations: the live list replaces the
+        // feed's stale items in place, without a duplicate shelf.
+        let item = |id: &str| {
+            Item::Album(Album {
+                id: id.into(),
+                ..Default::default()
+            })
+        };
+        let mut stale = vec![
+            make("mfy", "Made for You"),
+            Shelf {
+                items: vec![item("old")],
+                ..make("rec-rp", "Recently Played")
+            },
+        ];
         merge_home_shelves(
-            &mut deduped,
-            Some(make("recently-played", "Recently Played")),
+            &mut stale,
+            Some(Shelf {
+                items: vec![item("new"), item("old")],
+                ..make("recently-played", "Recently Played")
+            }),
         );
-        assert_eq!(deduped.len(), 1);
+        assert_eq!(stale.len(), 2);
+        assert_eq!(stale[1].title, "Recently Played");
+        let ids: Vec<_> = stale[1].items.iter().map(|i| i.id()).collect();
+        assert_eq!(ids, ["new", "old"]);
+
+        // The live list failed: the feed's copy stays.
+        merge_home_shelves(&mut stale, None);
+        assert_eq!(stale[1].items.len(), 2);
 
         // Without Top Picks, Recently Played leads Home.
         let mut no_top = vec![make("mfy", "Made for You")];
