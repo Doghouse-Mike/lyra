@@ -449,6 +449,7 @@ mod tests {
     fn next_tracks_feed_pages_forward_until_empty() {
         let first = map_next_tracks(&fixture("station-next-tracks.json"));
         assert_eq!(first.tracks.len(), 2);
+        assert!(first.tracks.iter().all(|track| track.playable()));
         assert!(first.has_more);
         assert_eq!(first.tracks[0].id, "697195462");
         assert_eq!(first.tracks[0].title, "One More Time");
@@ -462,6 +463,7 @@ mod tests {
 
         let next = map_next_tracks(&fixture("station-next-tracks-next.json"));
         assert_eq!(next.tracks.len(), 1);
+        assert!(next.tracks[0].playable());
         assert!(next.has_more);
         assert_eq!(next.tracks[0].id, "1440857781");
         assert_eq!(next.tracks[0].title, "Digital Love");

@@ -134,8 +134,26 @@ pub enum PlaySource {
     Artist,
 }
 
+/// Availability in the storefront that returned this song. Old downloads predate this field.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Availability {
+    #[default]
+    Available,
+    /// The expected date is in `Track::release_date`.
+    Unreleased,
+    Unavailable,
+}
+
+impl Track {
+    pub fn playable(&self) -> bool {
+        self.availability == Availability::Available
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Track {
+    #[serde(default)]
+    pub availability: Availability,
     /// Catalog adamId (passed to [`Playback::play`]). Library songs carry their catalog id
     /// here when Apple provides one.
     pub id: String,
@@ -233,6 +251,15 @@ impl Album {
 
 /// `2001-03-12` → `March 12, 2001`. Year-only and year-month dates stay shorter.
 pub fn format_release_date(iso: &str) -> Option<String> {
+    release_date_label(iso, false)
+}
+
+/// Compact label for the duration column, e.g. `Mar 12`.
+pub fn format_release_date_short(iso: &str) -> Option<String> {
+    release_date_label(iso, true)
+}
+
+fn release_date_label(iso: &str, short: bool) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -259,7 +286,11 @@ pub fn format_release_date(iso: &str) -> Option<String> {
     let month: usize = month.parse().ok()?;
     let name = MONTHS.get(month.checked_sub(1)?)?;
     let Some(day) = parts.next() else {
-        return Some(format!("{name} {year}"));
+        return Some(if short {
+            name[..3].to_string()
+        } else {
+            format!("{name} {year}")
+        });
     };
     if parts.next().is_some() {
         return None;
@@ -268,7 +299,11 @@ pub fn format_release_date(iso: &str) -> Option<String> {
     if !(1..=31).contains(&day) {
         return None;
     }
-    Some(format!("{name} {day}, {year}"))
+    Some(if short {
+        format!("{} {day}", &name[..3])
+    } else {
+        format!("{name} {day}, {year}")
+    })
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -688,8 +723,10 @@ pub enum Error {
     /// separate and is not cleared by this error.
     #[error("Your Apple Music session expired — sign in again")]
     SessionExpired,
-    #[error("not found")]
+    #[error("The requested item could not be found.")]
     NotFound,
+    #[error("This song is unavailable.")]
+    SongUnavailable,
     #[error("{}", downloads::KEY_MESSAGE)]
     DownloadKey,
     #[error("network: {0}")]
@@ -1075,6 +1112,13 @@ mod tests {
         assert_eq!(format_release_date("2001").as_deref(), Some("2001"));
         assert_eq!(format_release_date("2001-13-01"), None);
         assert_eq!(format_release_date("nope"), None);
+        assert_eq!(
+            format_release_date_short("2027-01-22T00:00:00Z").as_deref(),
+            Some("Jan 22")
+        );
+        assert_eq!(format_release_date_short("2027-09").as_deref(), Some("Sep"));
+        assert_eq!(format_release_date_short("2027").as_deref(), Some("2027"));
+        assert_eq!(format_release_date_short("2027-13-01"), None);
 
         let dated = Album {
             release_date: Some("2001-03-12".into()),

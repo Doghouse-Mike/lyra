@@ -3086,6 +3086,47 @@ mod network_and_cache_tests {
     }
 
     #[test]
+    fn catalog_requests_keep_song_play_params() {
+        // The fixture server returns all attributes even for sparse fieldsets.
+        let server = FakeAmp::start(|_, path, _| {
+            let name = match path.split('?').next()? {
+                "/v1/storefronts/us" => "storefront.json",
+                "/v1/catalog/us/artists/5468295" => "artist_views.json",
+                "/v1/catalog/us/albums/697194953" => "album_views.json",
+                "/v1/catalog/us/search" => "search.json",
+                "/v1/catalog/us/charts" => "charts_genre.json",
+                _ => return Some((404, "{}".into())),
+            };
+            Some((200, fixture(name)))
+        });
+        let client = test_client(&server.base, "us");
+        assert!(client.artist("5468295").unwrap().top_songs[0].playable());
+        assert!(client.album("697194953").unwrap().tracks[0].playable());
+        assert!(client.search("Discovery").unwrap().songs[0].playable());
+        client.charts_home().unwrap();
+
+        for (_, path) in server.paths.lock().unwrap().iter() {
+            let Some((_, query)) = path.split_once('?') else {
+                continue;
+            };
+            for field in query.split('&') {
+                if let Some(fields) = field
+                    .strip_prefix("fields[songs]=")
+                    .or_else(|| field.strip_prefix("fields%5Bsongs%5D="))
+                {
+                    assert!(
+                        fields
+                            .replace("%2C", ",")
+                            .split(',')
+                            .any(|f| f == "playParams"),
+                        "{path}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn artist_populates_more_by_cache_for_subsequent_album_opens() {
         let sf_json = fixture("storefront.json");
         let artist_json = fixture("artist_views.json");
