@@ -11,6 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Full-screen Now Playing has a "…" button with the same menu as a song row, and the artist and album names under the title open their pages.
 
 ### Fixed
+- The README and this changelog said Lyra scrobbles to Last.fm. It doesn't yet: the Last.fm code in `lyra-scrobble` isn't used by the app.
 - Lyra now reports plays to Apple Music for Recently Played and recommendations. Turn off Use listening history in Settings to stop reporting and clear pending plays.
 - Unreleased and unavailable songs are dimmed and skipped during playback and downloads. Upcoming songs show their release date when known.
 - Shuffle now picks a random first song and stays on when you select a song. Play on an album or playlist restores the listed order.
@@ -61,5 +62,5 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Adaptive streaming quality: starts on 256 kbps AAC on slow links and upgrades to lossless when bandwidth recovers, or steps down seamlessly mid-track without stalling, with next-track prefetching.
 - Encrypted media caching and offline track/album/playlist downloads with instant cached startup views.
 - Guided first-run setup screen that automatically downloads and SHA-256-verifies Apple's FairPlay libraries with live progress.
-- Linux desktop integration: MPRIS2 D-Bus media controls (`lyra-mpris`), system tray controls, 10-band equalizer, optional Last.fm scrobbling (`lyra-scrobble`), and fallback WebKitGTK sign-in helper (`lyra-signin`).
+- Linux desktop integration: MPRIS2 D-Bus media controls (`lyra-mpris`), system tray controls, 10-band equalizer, and fallback WebKitGTK sign-in helper (`lyra-signin`).
 - One-line installer (`install.sh`), portable AppImage, release tarball with desktop integration, and automated CI/release verification.
